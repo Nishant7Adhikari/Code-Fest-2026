@@ -9,6 +9,8 @@ dotenv.config();
 const db = require('./db');
 
 const casesRouter = require('./routes/cases');
+const aiRouter = require('./routes/ai');
+const hearingsRouter = require('./routes/hearings');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -21,6 +23,8 @@ app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
 // Routes
 app.use('/api/cases', casesRouter);
+app.use('/api/cases', aiRouter);
+app.use('/api', hearingsRouter);
 
 // Health check endpoint
 app.get('/api/health', (req, res) => {
