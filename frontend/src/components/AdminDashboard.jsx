@@ -15,7 +15,10 @@ import {
   CheckCircle2,
   AlertTriangle,
   Layers,
-  ChevronDown
+  ChevronDown,
+  Archive,
+  Edit2,
+  History
 } from 'lucide-react';
 import PdfUploader from './PdfUploader';
 import RescheduleModal from './RescheduleModal';
@@ -77,6 +80,15 @@ export default function AdminDashboard() {
   const [selectedCaseForView, setSelectedCaseForView] = useState(null);
   const [caseViewData, setCaseViewData] = useState(null);
   const [loadingCases, setLoadingCases] = useState(true);
+
+  // Edit case state
+  const [showEditModal, setShowEditModal] = useState(false);
+  const [selectedCaseForEdit, setSelectedCaseForEdit] = useState(null);
+  const [editFormData, setEditFormData] = useState({
+    judge_name: '',
+    summary: '',
+    status: ''
+  });
 
   // Registration form state
   const [formData, setFormData] = useState({
@@ -210,6 +222,30 @@ export default function AdminDashboard() {
         documents: [],
         notifications: []
       });
+    }
+  };
+
+  const handleArchiveCase = async (caseId) => {
+    if (!window.confirm('Are you sure you want to archive this case?')) return;
+    try {
+      await axios.delete(`/api/cases/${caseId}`);
+      fetchCases();
+    } catch (err) {
+      alert('Failed to archive case');
+    }
+  };
+
+  const handleEditCaseSubmit = async (e) => {
+    e.preventDefault();
+    setSubmitting(true);
+    try {
+      await axios.patch(`/api/cases/${selectedCaseForEdit.case_id}`, editFormData);
+      setShowEditModal(false);
+      fetchCases();
+    } catch (err) {
+      alert('Failed to update case details');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -355,6 +391,26 @@ export default function AdminDashboard() {
                           <Eye className="w-3.5 h-3.5" /> View
                         </button>
                         <button
+                          onClick={() => {
+                            setSelectedCaseForEdit(c);
+                            setEditFormData({
+                              judge_name: c.judge_name || '',
+                              summary: c.summary || '',
+                              status: c.status || 'registered'
+                            });
+                            setShowEditModal(true);
+                          }}
+                          className="px-2.5 py-1.5 text-xs font-semibold bg-blue-100 hover:bg-blue-200 text-blue-700 rounded-lg transition flex items-center gap-1"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" /> Edit
+                        </button>
+                        <button
+                          onClick={() => handleArchiveCase(c.case_id)}
+                          className="px-2.5 py-1.5 text-xs font-semibold bg-rose-100 hover:bg-rose-200 text-rose-700 rounded-lg transition flex items-center gap-1"
+                        >
+                          <Archive className="w-3.5 h-3.5" /> Archive
+                        </button>
+                        <button
                           onClick={() => setSelectedCaseForReschedule(c)}
                           className="px-2.5 py-1.5 text-xs font-semibold bg-amber-100 hover:bg-amber-200 text-amber-700 rounded-lg transition flex items-center gap-1"
                         >
@@ -377,6 +433,82 @@ export default function AdminDashboard() {
         onClose={() => setSelectedCaseForReschedule(null)}
         onSuccess={fetchCases}
       />
+
+      {/* Edit Case Modal */}
+      {showEditModal && selectedCaseForEdit && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm px-4">
+          <div className="bg-white rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+            <div className="bg-slate-900 px-5 py-4 flex items-center justify-between">
+              <h3 className="font-bold text-white flex items-center gap-2">
+                <Edit2 className="w-5 h-5 text-blue-400" />
+                Edit Case {selectedCaseForEdit.case_number}
+              </h3>
+              <button
+                onClick={() => setShowEditModal(false)}
+                className="text-slate-400 hover:text-white transition"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            
+            <form onSubmit={handleEditCaseSubmit} className="p-5 space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Judge Name</label>
+                <input
+                  type="text"
+                  value={editFormData.judge_name}
+                  onChange={(e) => setEditFormData({ ...editFormData, judge_name: e.target.value })}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 transition"
+                  placeholder="Judge Name"
+                />
+              </div>
+              
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Status</label>
+                <select
+                  value={editFormData.status}
+                  onChange={(e) => setEditFormData({ ...editFormData, status: e.target.value })}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 transition"
+                >
+                  <option value="registered">Registered</option>
+                  <option value="active">Active</option>
+                  <option value="closed">Closed</option>
+                  <option value="appealed">Appealed</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Summary</label>
+                <textarea
+                  value={editFormData.summary}
+                  onChange={(e) => setEditFormData({ ...editFormData, summary: e.target.value })}
+                  rows={4}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 transition resize-none"
+                  placeholder="Case summary..."
+                />
+              </div>
+
+              <div className="flex gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowEditModal(false)}
+                  className="flex-1 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-sm transition"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-sm transition flex justify-center items-center gap-2 disabled:opacity-50"
+                >
+                  {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                  Save Changes
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Case View Detail Drawer */}
       {selectedCaseForView && caseViewData && (
@@ -834,6 +966,33 @@ function CaseDetailDrawer({ data, onClose }) {
                   <div key={n.notif_id || i} className="bg-slate-50 border border-slate-200 rounded-lg p-3">
                     <p className="text-sm text-slate-800">{n.message}</p>
                     <p className="text-[10px] text-slate-400 mt-1">{n.sent_at} • {n.channel}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Audit History */}
+          {data.audit_logs && data.audit_logs.length > 0 && (
+            <div>
+              <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2 flex items-center gap-1.5">
+                <History className="w-4 h-4" /> Audit History ({data.audit_logs.length})
+              </h4>
+              <div className="space-y-3 relative before:absolute before:inset-0 before:ml-5 before:-translate-x-px md:before:mx-auto md:before:translate-x-0 before:h-full before:w-0.5 before:bg-gradient-to-b before:from-transparent before:via-slate-200 before:to-transparent">
+                {data.audit_logs.map((log, i) => (
+                  <div key={log.log_id || i} className="relative flex items-center justify-between md:justify-normal md:odd:flex-row-reverse group is-active">
+                    <div className="flex items-center justify-center w-10 h-10 rounded-full border-4 border-white bg-slate-100 text-slate-500 shadow shrink-0 md:order-1 md:group-odd:-translate-x-1/2 md:group-even:translate-x-1/2">
+                      <History className="w-4 h-4" />
+                    </div>
+                    <div className="w-[calc(100%-4rem)] md:w-[calc(50%-2.5rem)] bg-slate-50 border border-slate-200 p-3 rounded-xl shadow-sm">
+                      <div className="flex items-center justify-between space-x-2 mb-1">
+                        <div className="font-bold text-slate-900 text-xs">{log.action}</div>
+                        <time className="text-[10px] text-slate-500">{new Date(log.timestamp).toLocaleString()}</time>
+                      </div>
+                      <div className="text-[10px] text-slate-600 font-mono bg-white p-2 border border-slate-100 rounded mt-1 overflow-x-auto whitespace-pre-wrap">
+                        {log.new_state && log.new_state !== '{}' ? `New: ${log.new_state}` : 'Archived'}
+                      </div>
+                    </div>
                   </div>
                 ))}
               </div>

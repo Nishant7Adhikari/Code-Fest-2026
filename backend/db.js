@@ -52,6 +52,7 @@ db.exec(`
     status TEXT DEFAULT 'registered',
     judge_name TEXT,
     summary TEXT,
+    is_archived INTEGER DEFAULT 0,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   );
 
@@ -62,6 +63,17 @@ db.exec(`
     role TEXT CHECK(role IN ('plaintiff', 'defendant', 'prosecutor', 'lawyer')) NOT NULL,
     phone TEXT,
     email TEXT,
+    FOREIGN KEY(case_id) REFERENCES cases(case_id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS audit_logs (
+    log_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    case_id INTEGER NOT NULL,
+    admin_id TEXT DEFAULT 'system',
+    action TEXT NOT NULL,
+    previous_state TEXT,
+    new_state TEXT,
+    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY(case_id) REFERENCES cases(case_id) ON DELETE CASCADE
   );
 

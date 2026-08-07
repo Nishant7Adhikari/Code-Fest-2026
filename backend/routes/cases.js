@@ -162,14 +162,15 @@ router.get('/', (req, res) => {
       SELECT DISTINCT c.*
       FROM cases c
       LEFT JOIN parties p ON c.case_id = p.case_id
+      WHERE c.is_archived = 0
     `;
     const params = [];
 
     if (search) {
       casesQuery += `
-        WHERE c.case_number LIKE ?
+        AND (c.case_number LIKE ?
            OR p.name LIKE ?
-           OR p.phone LIKE ?
+           OR p.phone LIKE ?)
       `;
       const searchPattern = `%${search}%`;
       params.push(searchPattern, searchPattern, searchPattern);
@@ -230,17 +231,103 @@ router.get('/:id', (req, res) => {
     const hearings = db.prepare('SELECT * FROM hearings WHERE case_id = ? ORDER BY hearing_id ASC').all(caseId);
     const documents = db.prepare('SELECT * FROM documents WHERE case_id = ? ORDER BY doc_id ASC').all(caseId);
     const notifications = db.prepare('SELECT * FROM notifications WHERE case_id = ? ORDER BY sent_at DESC').all(caseId);
+    const audit_logs = db.prepare('SELECT * FROM audit_logs WHERE case_id = ? ORDER BY timestamp DESC').all(caseId);
 
     return res.json({
       case: caseRecord,
       parties: parties,
       hearings: hearings,
       documents: documents,
-      notifications: notifications
+      notifications: notifications,
+      audit_logs: audit_logs
     });
   } catch (error) {
     console.error('Error fetching case detail:', error);
     return res.status(500).json({ error: 'Failed to fetch case detail', details: error.message });
+  }
+});
+
+/**
+ * PATCH /api/cases/:id
+ * Update case details (judge, summary, status) and maintain an audit log.
+ */
+router.patch('/:id', (req, res) => {
+  try {
+    const caseId = req.params.id;
+    const { judge_name, summary, status } = req.body;
+
+    const caseRecord = db.prepare('SELECT * FROM cases WHERE case_id = ?').get(caseId);
+    if (!caseRecord) {
+      return res.status(404).json({ error: `Case with ID ${caseId} not found.` });
+    }
+
+    const previousState = JSON.stringify({
+      judge_name: caseRecord.judge_name,
+      summary: caseRecord.summary,
+      status: caseRecord.status
+    });
+
+    const newState = JSON.stringify({
+      judge_name: judge_name !== undefined ? judge_name : caseRecord.judge_name,
+      summary: summary !== undefined ? summary : caseRecord.summary,
+      status: status !== undefined ? status : caseRecord.status
+    });
+
+    const updateTransaction = db.transaction(() => {
+      db.prepare(`
+        UPDATE cases
+        SET judge_name = COALESCE(?, judge_name),
+            summary = COALESCE(?, summary),
+            status = COALESCE(?, status)
+        WHERE case_id = ?
+      `).run(judge_name, summary, status, caseId);
+
+      db.prepare(`
+        INSERT INTO audit_logs (case_id, action, previous_state, new_state)
+        VALUES (?, ?, ?, ?)
+      `).run(caseId, 'UPDATE_CASE_DETAILS', previousState, newState);
+    });
+
+    updateTransaction();
+
+    return res.json({ success: true, case_id: parseInt(caseId, 10) });
+  } catch (error) {
+    console.error('Error updating case details:', error);
+    return res.status(500).json({ error: 'Failed to update case details', details: error.message });
+  }
+});
+
+/**
+ * DELETE /api/cases/:id
+ * Soft delete a case (archive) and maintain an audit log.
+ */
+router.delete('/:id', (req, res) => {
+  try {
+    const caseId = req.params.id;
+
+    const caseRecord = db.prepare('SELECT * FROM cases WHERE case_id = ?').get(caseId);
+    if (!caseRecord) {
+      return res.status(404).json({ error: `Case with ID ${caseId} not found.` });
+    }
+
+    const previousState = JSON.stringify({ is_archived: caseRecord.is_archived });
+    const newState = JSON.stringify({ is_archived: 1 });
+
+    const archiveTransaction = db.transaction(() => {
+      db.prepare('UPDATE cases SET is_archived = 1 WHERE case_id = ?').run(caseId);
+
+      db.prepare(`
+        INSERT INTO audit_logs (case_id, action, previous_state, new_state)
+        VALUES (?, ?, ?, ?)
+      `).run(caseId, 'ARCHIVE_CASE', previousState, newState);
+    });
+
+    archiveTransaction();
+
+    return res.json({ success: true, case_id: parseInt(caseId, 10), archived: true });
+  } catch (error) {
+    console.error('Error archiving case:', error);
+    return res.status(500).json({ error: 'Failed to archive case', details: error.message });
   }
 });
 
