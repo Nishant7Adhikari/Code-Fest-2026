@@ -21,12 +21,9 @@ import {
 } from 'lucide-react';
 import PdfUploader from './PdfUploader';
 import RescheduleModal from './RescheduleModal';
-<<<<<<< HEAD
 import MessageConfirmationModal from './MessageConfirmationModal';
 import RejectCaseModal from './RejectCaseModal';
-=======
 import DocumentDropzone from './DocumentDropzone';
->>>>>>> bf02fdacf2728dc1fc0b0b0cf5371819fe7a0cc1
 
 // Mock fallback data for demo resilience
 const MOCK_CASES = [
@@ -217,7 +214,7 @@ export default function AdminDashboard() {
       summary: formData.summary || null,
       hearing_date: hDate,
       parties: formData.parties,
-      documents
+      documents: docList
     };
 
     setPendingCasePayload(payload);
@@ -230,24 +227,23 @@ export default function AdminDashboard() {
     setSubmitError(null);
 
     try {
-<<<<<<< HEAD
-      await axios.post('/api/cases', {
-        ...pendingCasePayload,
-        skip_notification: skipNotification,
-        custom_message: customMessage
-=======
       // Build FormData payload to support file uploads via Multer
       const bodyFormData = new FormData();
-      bodyFormData.append('case_number', formData.case_number || generateCaseNumber());
-      bodyFormData.append('type', formData.type);
-      bodyFormData.append('judge_name', formData.judge_name.trim());
-      bodyFormData.append('summary', formData.summary || '');
-      bodyFormData.append('hearing_date', formData.hearing_date);
-      bodyFormData.append('parties', JSON.stringify(formData.parties));
-      bodyFormData.append('documents', JSON.stringify(docList));
+      bodyFormData.append('case_number', pendingCasePayload.case_number);
+      bodyFormData.append('type', pendingCasePayload.type);
+      bodyFormData.append('judge_name', pendingCasePayload.judge_name || '');
+      bodyFormData.append('summary', pendingCasePayload.summary || '');
+      bodyFormData.append('hearing_date', pendingCasePayload.hearing_date);
+      bodyFormData.append('parties', JSON.stringify(pendingCasePayload.parties));
+      bodyFormData.append('documents', JSON.stringify(pendingCasePayload.documents));
+      
+      bodyFormData.append('skip_notification', skipNotification);
+      if (customMessage) {
+        bodyFormData.append('custom_message', customMessage);
+      }
 
       // Append attached files per document requirement
-      docList.forEach((_, idx) => {
+      pendingCasePayload.documents.forEach((_, idx) => {
         const filesForDoc = docFiles[idx] || [];
         filesForDoc.forEach(file => {
           bodyFormData.append(`doc_files_${idx}`, file);
@@ -256,7 +252,6 @@ export default function AdminDashboard() {
 
       await axios.post('/api/cases', bodyFormData, {
         headers: { 'Content-Type': 'multipart/form-data' }
->>>>>>> bf02fdacf2728dc1fc0b0b0cf5371819fe7a0cc1
       });
 
       setShowMsgConfirmModal(false);
