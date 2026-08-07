@@ -4,7 +4,7 @@ import Navbar from './components/Navbar';
 import AdminDashboard from './components/AdminDashboard';
 
 function App() {
-  const [currentRole, setCurrentRole] = useState('admin'); // 'admin' | 'party'
+  const [currentRole, setCurrentRole] = useState('party'); // 'admin' | 'party'
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col font-sans">

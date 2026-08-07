@@ -124,6 +124,22 @@ export default function DocumentChecklist({ documents = [], caseId = null, onSta
                       ? 'Must be submitted before next hearing date'
                       : 'Court pending submission'}
                   </p>
+                  {doc.file_path && (
+                    <div className="flex flex-wrap gap-1.5 mt-1.5">
+                      {doc.file_path.split(',').map((fp, fIdx) => (
+                        <a
+                          key={fIdx}
+                          href={fp.startsWith('http') ? fp : `http://localhost:5000${fp}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[10px] font-medium text-emerald-700 bg-emerald-100/70 border border-emerald-300 hover:bg-emerald-200 px-2 py-0.5 rounded inline-flex items-center gap-1 transition"
+                        >
+                          <FileText className="w-3 h-3 text-emerald-600" />
+                          View Attachment ({fp.split('.').pop().toUpperCase()})
+                        </a>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
 

@@ -1,14 +1,59 @@
 const express = require('express');
 const router = express.Router();
 const db = require('../db');
+const fs = require('fs');
+const path = require('path');
+const multer = require('multer');
+
+// Configure upload storage directory for physical case file uploads
+const uploadDir = path.join(__dirname, '..', 'uploads');
+if (!fs.existsSync(uploadDir)) {
+  fs.mkdirSync(uploadDir, { recursive: true });
+}
+
+const storage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    cb(null, uploadDir);
+  },
+  filename: (req, file, cb) => {
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+    const ext = path.extname(file.originalname);
+    const safeName = path.basename(file.originalname, ext).replace(/[^a-zA-Z0-9_-]/g, '_');
+    cb(null, `${safeName}-${uniqueSuffix}${ext}`);
+  }
+});
+
+const upload = multer({
+  storage: storage,
+  limits: { fileSize: 5 * 1024 * 1024 } // Enforce 5MB max file size
+});
 
 /**
  * POST /api/cases
- * Registers a new case with parties, initial hearing, document requirements, and notifications.
+ * Registers a new case with parties, initial hearing, document requirements (with file uploads), and notifications.
  */
-router.post('/', (req, res) => {
+router.post('/', upload.any(), (req, res) => {
   try {
-    const { case_number, type, judge_name, summary, hearing_date, parties = [], documents = [] } = req.body;
+    const { case_number, type, judge_name, summary, hearing_date } = req.body;
+    let parties = req.body.parties || [];
+    let documents = req.body.documents || [];
+
+    // Parse stringified JSON fields if received from FormData
+    if (typeof parties === 'string') {
+      try {
+        parties = JSON.parse(parties);
+      } catch (e) {
+        parties = [];
+      }
+    }
+
+    if (typeof documents === 'string') {
+      try {
+        documents = JSON.parse(documents);
+      } catch (e) {
+        documents = documents.split(',').map(d => d.trim()).filter(Boolean);
+      }
+    }
 
     if (!case_number || !type) {
       return res.status(400).json({ error: 'case_number and type are required fields.' });
@@ -30,8 +75,8 @@ router.post('/', (req, res) => {
     `);
 
     const insertDocStmt = db.prepare(`
-      INSERT INTO documents (case_id, doc_name, status)
-      VALUES (?, ?, ?)
+      INSERT INTO documents (case_id, doc_name, file_path, status)
+      VALUES (?, ?, ?, ?)
     `);
 
     const insertNotifStmt = db.prepare(`
@@ -65,74 +110,93 @@ router.post('/', (req, res) => {
       const hDate = hearing_date || new Date().toISOString().split('T')[0];
       insertHearingStmt.run(newCaseId, hDate, 'scheduled', 'Initial Hearing');
 
-      // 4. Insert documents
-      for (const doc of documents) {
-        const docName = typeof doc === 'string' ? doc : (doc.doc_name || doc.name);
-        const docStatus = typeof doc === 'object' && doc.status ? doc.status : 'missing';
-        if (docName) {
-          insertDocStmt.run(newCaseId, docName, docStatus);
+      // 4. Insert documents and match uploaded files
+      const uploadedFiles = req.files || [];
+
+      for (let i = 0; i < documents.length; i++) {
+        const docItem = documents[i];
+        const docName = typeof docItem === 'string' ? docItem : (docItem.doc_name || docItem.name);
+        if (!docName) continue;
+
+        // Match uploaded files targeting this requirement index (doc_files_i or doc_files_docName)
+        const matchingFiles = uploadedFiles.filter(
+          f => f.fieldname === `doc_files_${i}` || f.fieldname === `doc_files_${docName}`
+        );
+
+        if (matchingFiles.length > 0) {
+          // Join file paths if multiple files uploaded for a single document requirement
+          const filePaths = matchingFiles.map(f => `/uploads/${f.filename}`).join(',');
+          insertDocStmt.run(newCaseId, docName, filePaths, 'submitted');
+        } else {
+          const docStatus = typeof docItem === 'object' && docItem.status ? docItem.status : 'missing';
+          const defaultPath = typeof docItem === 'object' && docItem.file_path ? docItem.file_path : null;
+          insertDocStmt.run(newCaseId, docName, defaultPath, docStatus);
         }
       }
 
-      // 5. Insert welcome notifications
-      const notifMsg = `Case ${case_number} registered. Initial hearing scheduled for ${hDate}.`;
-      if (parties.length > 0) {
-        for (const party of parties) {
-          if (party.phone) {
-            insertNotifStmt.run(newCaseId, party.phone, notifMsg, 'WhatsApp');
+      // 5. Insert welcome notifications (if not skipped)
+      if (!skip_notification) {
+        const defaultMsg = `Case ${case_number} registered. Initial hearing scheduled for ${hDate}.`;
+        const notifMsg = custom_message || defaultMsg;
+        if (parties.length > 0) {
+          for (const party of parties) {
+            if (party.phone) {
+              insertNotifStmt.run(newCaseId, party.phone, notifMsg, 'WhatsApp');
+            }
           }
+        } else {
+          insertNotifStmt.run(newCaseId, null, notifMsg, 'in-app');
         }
-      } else {
-        insertNotifStmt.run(newCaseId, null, notifMsg, 'in-app');
       }
     });
 
     createTransaction();
 
-    // 6. Asynchronously dispatch real WhatsApp messages via OpenWA API
-    const partiesToNotify = parties.filter(p => p.phone);
-    if (partiesToNotify.length > 0) {
-      const notifMsg = `Case ${case_number} registered. Initial hearing scheduled for ${hearing_date || new Date().toISOString().split('T')[0]}.`;
-      (async () => {
-        const apiKey = process.env.OPENWA_API_KEY;
-        const sessionId = process.env.OPENWA_SESSION_ID || 'default';
-        const openwaUrl = process.env.OPENWA_URL || 'http://localhost:2785';
+    // 6. Asynchronously dispatch real WhatsApp messages via OpenWA API (if not skipped)
+    if (!skip_notification) {
+      const partiesToNotify = parties.filter(p => p.phone);
+      if (partiesToNotify.length > 0) {
+        (async () => {
+          const apiKey = process.env.OPENWA_API_KEY;
+          const sessionId = process.env.OPENWA_SESSION_ID || 'default';
+          const openwaUrl = process.env.OPENWA_URL || 'http://localhost:2785';
 
-        if (!apiKey) {
-          console.warn('OPENWA_API_KEY not set. Skipping real WhatsApp dispatch for case filing.');
-          return;
-        }
-
-        for (const party of partiesToNotify) {
-          const phone = party.phone;
-          const waPhone = phone.startsWith('977') ? phone : `977${phone}`;
-          const chatId = `${waPhone}@c.us`;
-
-          const waMessage = `🏛️ *Nyaya Sathi — Court Notice*\n\nDear ${party.name},\n\nYour case *${case_number}* has been registered successfully.\n\n📅 *Initial Hearing Date:* ${hearing_date || new Date().toISOString().split('T')[0]}\n\nPlease ensure your presence on the scheduled date.\n\n— District Court Registry`;
-
-          try {
-            const waRes = await fetch(`${openwaUrl}/api/sessions/${sessionId}/messages/send-text`, {
-              method: 'POST',
-              headers: {
-                'X-API-Key': apiKey,
-                'Content-Type': 'application/json'
-              },
-              body: JSON.stringify({
-                chatId: chatId,
-                text: waMessage
-              })
-            });
-
-            if (!waRes.ok) {
-              console.error(`Failed to send WhatsApp to ${chatId}: ${waRes.status} ${waRes.statusText}`);
-            } else {
-              console.log(`Successfully dispatched WhatsApp case-filing notice to ${chatId}`);
-            }
-          } catch (err) {
-            console.error(`Network error dispatching WhatsApp to ${chatId}:`, err.message);
+          if (!apiKey) {
+            console.warn('OPENWA_API_KEY not set. Skipping real WhatsApp dispatch for case filing.');
+            return;
           }
-        }
-      })();
+
+          for (const party of partiesToNotify) {
+            const phone = party.phone;
+            const waPhone = phone.startsWith('977') ? phone : `977${phone}`;
+            const chatId = `${waPhone}@c.us`;
+
+            const waMessage = custom_message || `🏛️ *Nyaya Sathi — Court Notice*\n\nDear ${party.name},\n\nYour case *${case_number}* has been registered successfully.\n\n📅 *Initial Hearing Date:* ${hearing_date || new Date().toISOString().split('T')[0]}\n\nPlease ensure your presence on the scheduled date.\n\n— District Court Registry`;
+
+            try {
+              const waRes = await fetch(`${openwaUrl}/api/sessions/${sessionId}/messages/send-text`, {
+                method: 'POST',
+                headers: {
+                  'X-API-Key': apiKey,
+                  'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                  chatId: chatId,
+                  text: waMessage
+                })
+              });
+
+              if (!waRes.ok) {
+                console.error(`Failed to send WhatsApp to ${chatId}: ${waRes.status} ${waRes.statusText}`);
+              } else {
+                console.log(`Successfully dispatched WhatsApp case-filing notice to ${chatId}`);
+              }
+            } catch (err) {
+              console.error(`Network error dispatching WhatsApp to ${chatId}:`, err.message);
+            }
+          }
+        })();
+      }
     }
 
     return res.status(201).json({
@@ -360,6 +424,114 @@ router.patch('/:id/documents/:docId', (req, res) => {
   } catch (error) {
     console.error('Error updating document status:', error);
     return res.status(500).json({ error: 'Failed to update document status', details: error.message });
+  }
+});
+
+/**
+ * PATCH /api/cases/:id/reject
+ * Rejects a case with a specified reason and dispatches WhatsApp notification if not skipped.
+ */
+router.patch('/:id/reject', (req, res) => {
+  try {
+    const { id } = req.params;
+    const { rejection_reason, skip_notification = false, custom_message = null } = req.body;
+
+    if (!rejection_reason) {
+      return res.status(400).json({ error: 'rejection_reason is required.' });
+    }
+
+    const isNumeric = /^\d+$/.test(id);
+    const caseRecord = isNumeric
+      ? db.prepare('SELECT * FROM cases WHERE case_id = ?').get(parseInt(id, 10))
+      : db.prepare('SELECT * FROM cases WHERE case_number = ?').get(id);
+
+    if (!caseRecord) {
+      return res.status(404).json({ error: `Case not found with ID/Number '${id}'` });
+    }
+
+    const caseId = caseRecord.case_id;
+
+    // Update case status to 'rejected'
+    db.prepare(`
+      UPDATE cases
+      SET status = 'rejected'
+      WHERE case_id = ?
+    `).run(caseId);
+
+    const parties = db.prepare('SELECT party_id, name, role, phone FROM parties WHERE case_id = ?').all(caseId);
+
+    // Insert notification record if not skipped
+    if (!skip_notification) {
+      const defaultNotif = `Case ${caseRecord.case_number} rejected. Reason: ${rejection_reason}`;
+      const notifMsg = custom_message || defaultNotif;
+      const insertNotifStmt = db.prepare(`
+        INSERT INTO notifications (case_id, recipient_phone, message, channel)
+        VALUES (?, ?, ?, 'WhatsApp')
+      `);
+
+      for (const party of parties) {
+        if (party.phone) {
+          insertNotifStmt.run(caseId, party.phone, notifMsg);
+        }
+      }
+
+      // Async OpenWA WhatsApp dispatch
+      const partiesToNotify = parties.filter(p => p.phone);
+      if (partiesToNotify.length > 0) {
+        (async () => {
+          const apiKey = process.env.OPENWA_API_KEY;
+          const sessionId = process.env.OPENWA_SESSION_ID || 'default';
+          const openwaUrl = process.env.OPENWA_URL || 'http://localhost:2785';
+
+          if (!apiKey) {
+            console.warn('OPENWA_API_KEY not set. Skipping real WhatsApp dispatch for case rejection.');
+            return;
+          }
+
+          for (const party of partiesToNotify) {
+            const phone = party.phone;
+            const waPhone = phone.startsWith('977') ? phone : `977${phone}`;
+            const chatId = `${waPhone}@c.us`;
+
+            const waMessage = custom_message || `🏛️ *Nyaya Sathi — Case Filing Update*\n\nDear ${party.name},\n\nYour case *${caseRecord.case_number}* has been *REJECTED* by the District Court Registry.\n\n❌ *Reason for Rejection:* ${rejection_reason}\n\nPlease visit the court registry or re-submit with the necessary corrections.\n\n— District Court Registry`;
+
+            try {
+              const waRes = await fetch(`${openwaUrl}/api/sessions/${sessionId}/messages/send-text`, {
+                method: 'POST',
+                headers: {
+                  'X-API-Key': apiKey,
+                  'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                  chatId: chatId,
+                  text: waMessage
+                })
+              });
+              if (!waRes.ok) {
+                console.error(`Failed to send WhatsApp rejection to ${chatId}: ${waRes.status}`);
+              } else {
+                console.log(`Successfully dispatched WhatsApp rejection notice to ${chatId}`);
+              }
+            } catch (err) {
+              console.error(`Network error dispatching WhatsApp rejection to ${chatId}:`, err.message);
+            }
+          }
+        })();
+      }
+    }
+
+    return res.json({
+      success: true,
+      case_id: caseId,
+      case_number: caseRecord.case_number,
+      status: 'rejected',
+      rejection_reason: rejection_reason,
+      notification_sent: !skip_notification
+    });
+
+  } catch (error) {
+    console.error('Error rejecting case:', error);
+    return res.status(500).json({ error: 'Failed to reject case', details: error.message });
   }
 });
 

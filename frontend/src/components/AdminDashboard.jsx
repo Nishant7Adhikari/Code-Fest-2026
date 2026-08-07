@@ -18,10 +18,15 @@ import {
   ChevronDown,
   Archive,
   Edit2,
-  History
+  History,
+  User,
+  Ban
 } from 'lucide-react';
 import PdfUploader from './PdfUploader';
 import RescheduleModal from './RescheduleModal';
+import MessageConfirmationModal from './MessageConfirmationModal';
+import RejectCaseModal from './RejectCaseModal';
+import DocumentDropzone from './DocumentDropzone';
 
 // Mock fallback data for demo resilience
 const MOCK_CASES = [
@@ -100,9 +105,18 @@ export default function AdminDashboard() {
     parties: [],
     documents: ''
   });
+  const [docFiles, setDocFiles] = useState({}); // { [docIndex]: [File, File] }
   const [submitting, setSubmitting] = useState(false);
   const [submitSuccess, setSubmitSuccess] = useState(false);
   const [submitError, setSubmitError] = useState(null);
+
+  // Message Confirmation Modal state (Task 3 — Pahichan)
+  const [showMsgConfirmModal, setShowMsgConfirmModal] = useState(false);
+  const [pendingCasePayload, setPendingCasePayload] = useState(null);
+
+  // Reject Case Modal state (Task 3 — Pahichan)
+  const [selectedCaseForReject, setSelectedCaseForReject] = useState(null);
+  const [rejectLoading, setRejectLoading] = useState(false);
 
   const fetchCases = useCallback(async () => {
     setLoadingCases(true);
@@ -162,31 +176,102 @@ export default function AdminDashboard() {
     }));
   };
 
-  // Submit new case
-  const handleSubmitCase = async (e) => {
+  // Step 1: Validate and show message confirmation modal
+  const handleSubmitCase = (e) => {
     e.preventDefault();
-    setSubmitting(true);
     setSubmitError(null);
 
-    const documents = formData.documents
+    // 1. Enforce strict required fields validation
+    if (!formData.type) {
+      setSubmitError('Case Type is required.');
+      return;
+    }
+    if (!formData.judge_name || !formData.judge_name.trim()) {
+      setSubmitError('Judge Name is a required field for case registration.');
+      return;
+    }
+    if (!formData.hearing_date) {
+      setSubmitError('Initial Hearing Date is a required field.');
+      return;
+    }
+
+    // 2. Validate party phone numbers (10 digits starting with 9)
+    const phoneRegex = /^9\d{9}$/;
+    for (let i = 0; i < formData.parties.length; i++) {
+      const party = formData.parties[i];
+      if (party.phone && party.phone.trim()) {
+        const cleanPhone = party.phone.trim();
+        if (!phoneRegex.test(cleanPhone)) {
+          setSubmitError(
+            `Invalid phone number "${cleanPhone}" for ${party.name || 'Party ' + (i + 1)}. Phone number must be 10 digits starting with 9 (e.g., 9841234567).`
+          );
+          return;
+        }
+      }
+    }
+
+    setSubmitting(true);
+
+    const docList = formData.documents
       ? formData.documents.split(',').map(d => d.trim()).filter(Boolean)
       : [];
 
+    const caseNum = formData.case_number || generateCaseNumber();
+    const hDate = formData.hearing_date || new Date().toISOString().split('T')[0];
+
+    const payload = {
+      case_number: caseNum,
+      type: formData.type,
+      judge_name: formData.judge_name || null,
+      summary: formData.summary || null,
+      hearing_date: hDate,
+      parties: formData.parties,
+      documents: docList
+    };
+
+    setPendingCasePayload(payload);
+    setShowMsgConfirmModal(true);
+  };
+
+  // Step 2: Actually submit after message review
+  const handleFinalCaseSubmit = async (customMessage, skipNotification) => {
+    setSubmitting(true);
+    setSubmitError(null);
+
     try {
-      await axios.post('/api/cases', {
-        case_number: formData.case_number || generateCaseNumber(),
-        type: formData.type,
-        judge_name: formData.judge_name || null,
-        summary: formData.summary || null,
-        hearing_date: formData.hearing_date || null,
-        parties: formData.parties,
-        documents
+      // Build FormData payload to support file uploads via Multer
+      const bodyFormData = new FormData();
+      bodyFormData.append('case_number', pendingCasePayload.case_number);
+      bodyFormData.append('type', pendingCasePayload.type);
+      bodyFormData.append('judge_name', pendingCasePayload.judge_name || '');
+      bodyFormData.append('summary', pendingCasePayload.summary || '');
+      bodyFormData.append('hearing_date', pendingCasePayload.hearing_date);
+      bodyFormData.append('parties', JSON.stringify(pendingCasePayload.parties));
+      bodyFormData.append('documents', JSON.stringify(pendingCasePayload.documents));
+      
+      bodyFormData.append('skip_notification', skipNotification);
+      if (customMessage) {
+        bodyFormData.append('custom_message', customMessage);
+      }
+
+      // Append attached files per document requirement
+      pendingCasePayload.documents.forEach((_, idx) => {
+        const filesForDoc = docFiles[idx] || [];
+        filesForDoc.forEach(file => {
+          bodyFormData.append(`doc_files_${idx}`, file);
+        });
       });
 
+      await axios.post('/api/cases', bodyFormData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
+      });
+
+      setShowMsgConfirmModal(false);
       setSubmitSuccess(true);
       setTimeout(() => {
         setSubmitSuccess(false);
         setShowCreateModal(false);
+        setPendingCasePayload(null);
         setFormData({
           case_number: '',
           type: 'civil',
@@ -196,6 +281,7 @@ export default function AdminDashboard() {
           parties: [],
           documents: ''
         });
+        setDocFiles({});
         fetchCases();
       }, 1500);
     } catch (err) {
@@ -204,6 +290,27 @@ export default function AdminDashboard() {
       );
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  // Case Rejection handler (Task 3 — Pahichan)
+  const handleRejectCase = async (rejectionReason, skipNotification, customMessage) => {
+    if (!selectedCaseForReject) return;
+    setRejectLoading(true);
+    try {
+      await axios.patch(`/api/cases/${selectedCaseForReject.case_id}/reject`, {
+        rejection_reason: rejectionReason,
+        skip_notification: skipNotification,
+        custom_message: customMessage
+      });
+      setSelectedCaseForReject(null);
+      fetchCases();
+    } catch (err) {
+      console.error('Reject case error:', err);
+      // Still close modal for demo resilience
+      setSelectedCaseForReject(null);
+    } finally {
+      setRejectLoading(false);
     }
   };
 
@@ -315,20 +422,21 @@ export default function AdminDashboard() {
                 <th className="text-left px-4 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider hidden md:table-cell">Judge</th>
                 <th className="text-left px-4 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">Next Hearing</th>
                 <th className="text-left px-4 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">Docs</th>
+                <th className="text-left px-4 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">Status</th>
                 <th className="text-right px-4 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {loadingCases ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-12 text-center">
+                  <td colSpan={7} className="px-4 py-12 text-center">
                     <Loader2 className="w-6 h-6 animate-spin text-amber-600 mx-auto" />
                     <p className="text-slate-500 text-xs mt-2">Loading cases...</p>
                   </td>
                 </tr>
               ) : cases.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-12 text-center">
+                  <td colSpan={7} className="px-4 py-12 text-center">
                     <Scale className="w-8 h-8 text-slate-300 mx-auto" />
                     <p className="text-slate-500 text-sm mt-2">No cases found</p>
                   </td>
@@ -382,6 +490,17 @@ export default function AdminDashboard() {
                         </span>
                       )}
                     </td>
+                    <td className="px-4 py-3">
+                      {c.status === 'rejected' ? (
+                        <span className="bg-red-100 text-red-700 border border-red-200 text-[10px] font-bold uppercase px-2 py-0.5 rounded-full">
+                          Rejected
+                        </span>
+                      ) : (
+                        <span className="bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] font-bold uppercase px-2 py-0.5 rounded-full">
+                          {c.status || 'Active'}
+                        </span>
+                      )}
+                    </td>
                     <td className="px-4 py-3 text-right">
                       <div className="flex items-center justify-end gap-1.5">
                         <button
@@ -410,12 +529,22 @@ export default function AdminDashboard() {
                         >
                           <Archive className="w-3.5 h-3.5" /> Archive
                         </button>
-                        <button
-                          onClick={() => setSelectedCaseForReschedule(c)}
-                          className="px-2.5 py-1.5 text-xs font-semibold bg-amber-100 hover:bg-amber-200 text-amber-700 rounded-lg transition flex items-center gap-1"
-                        >
-                          <RefreshCw className="w-3.5 h-3.5" /> Reschedule
-                        </button>
+                        {c.status !== 'rejected' && (
+                          <>
+                            <button
+                              onClick={() => setSelectedCaseForReschedule(c)}
+                              className="px-2.5 py-1.5 text-xs font-semibold bg-amber-100 hover:bg-amber-200 text-amber-700 rounded-lg transition flex items-center gap-1"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" /> Reschedule
+                            </button>
+                            <button
+                              onClick={() => setSelectedCaseForReject(c)}
+                              className="px-2.5 py-1.5 text-xs font-semibold bg-red-100 hover:bg-red-200 text-red-700 rounded-lg transition flex items-center gap-1"
+                            >
+                              <Ban className="w-3.5 h-3.5" /> Reject
+                            </button>
+                          </>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -508,6 +637,29 @@ export default function AdminDashboard() {
             </form>
           </div>
         </div>
+      )}
+
+      {/* Reject Case Modal (Task 3 — Pahichan) */}
+      <RejectCaseModal
+        isOpen={!!selectedCaseForReject}
+        onClose={() => setSelectedCaseForReject(null)}
+        caseData={selectedCaseForReject}
+        onConfirmReject={handleRejectCase}
+        actionLoading={rejectLoading}
+      />
+
+      {/* Message Confirmation Modal for Case Registration (Task 3 — Pahichan) */}
+      {showMsgConfirmModal && pendingCasePayload && (
+        <MessageConfirmationModal
+          isOpen={showMsgConfirmModal}
+          onClose={() => setShowMsgConfirmModal(false)}
+          title="Confirm Case Filing Notification"
+          subtitle={`Review WhatsApp notice for Case #${pendingCasePayload.case_number}`}
+          recipients={pendingCasePayload.parties || []}
+          defaultMessage={`🏛️ *Nyaya Sathi — Court Notice*\n\nDear Citizen,\n\nYour case *${pendingCasePayload.case_number}* has been registered successfully.\n\n📅 *Initial Hearing Date:* ${pendingCasePayload.hearing_date}\n\nPlease ensure your presence on the scheduled date.\n\n— District Court Registry`}
+          onConfirm={handleFinalCaseSubmit}
+          actionLoading={submitting}
+        />
       )}
 
       {/* Case View Detail Drawer */}
@@ -612,13 +764,14 @@ export default function AdminDashboard() {
                   {/* Judge Name */}
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Judge Name
+                      Judge Name <span className="text-red-500">*</span>
                     </label>
                     <input
                       type="text"
                       value={formData.judge_name}
                       onChange={(e) => setFormData(p => ({ ...p, judge_name: e.target.value }))}
                       placeholder="e.g. Hon. R. Sharma"
+                      required
                       className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 transition"
                     />
                   </div>
@@ -626,12 +779,13 @@ export default function AdminDashboard() {
                   {/* Hearing Date */}
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Initial Hearing Date
+                      Initial Hearing Date <span className="text-red-500">*</span>
                     </label>
                     <input
                       type="date"
                       value={formData.hearing_date}
                       onChange={(e) => setFormData(p => ({ ...p, hearing_date: e.target.value }))}
+                      required
                       className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 transition"
                     />
                   </div>
@@ -749,25 +903,52 @@ export default function AdminDashboard() {
                   )}
                 </div>
 
-                {/* Required Documents */}
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Required Documents (comma-separated)
-                  </label>
-                  <input
-                    type="text"
-                    value={formData.documents}
-                    onChange={(e) => setFormData(p => ({ ...p, documents: e.target.value }))}
-                    placeholder="e.g. Citizenship Certificate, Land Ownership, Survey Map"
-                    className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 transition"
-                  />
+                {/* Required Documents List & Dynamic Dropzones */}
+                <div className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Required Documents (comma-separated list)
+                    </label>
+                    <input
+                      type="text"
+                      value={formData.documents}
+                      onChange={(e) => setFormData(p => ({ ...p, documents: e.target.value }))}
+                      placeholder="e.g. Citizenship Certificate Copy, Land Ownership Certificate (Lalpurja), Court Fee Receipt"
+                      className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 transition"
+                    />
+                  </div>
+
+                  {/* Render Dynamic File Dropzones per Document Requirement */}
                   {formData.documents && (
-                    <div className="flex flex-wrap gap-1.5 mt-2">
-                      {formData.documents.split(',').map((d, i) => d.trim() && (
-                        <span key={i} className="bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-medium px-2 py-0.5 rounded-md">
-                          {d.trim()}
-                        </span>
-                      ))}
+                    <div className="space-y-3 pt-2">
+                      <h5 className="text-xs font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
+                        <Upload className="w-4 h-4 text-amber-600" />
+                        Step 3: Document Upload Dropzones
+                      </h5>
+                      {formData.documents
+                        .split(',')
+                        .map(d => d.trim())
+                        .filter(Boolean)
+                        .map((docName, idx) => (
+                          <DocumentDropzone
+                            key={idx}
+                            docName={docName}
+                            docIndex={idx}
+                            files={docFiles[idx] || []}
+                            onFilesAdd={(newFiles) => {
+                              setDocFiles(prev => ({
+                                ...prev,
+                                [idx]: [...(prev[idx] || []), ...newFiles]
+                              }));
+                            }}
+                            onFileRemove={(fileIdxToRemove) => {
+                              setDocFiles(prev => ({
+                                ...prev,
+                                [idx]: (prev[idx] || []).filter((_, i) => i !== fileIdxToRemove)
+                              }));
+                            }}
+                          />
+                        ))}
                     </div>
                   )}
                 </div>
@@ -940,15 +1121,35 @@ function CaseDetailDrawer({ data, onClose }) {
               </h4>
               <div className="space-y-2">
                 {data.documents.map((d, i) => (
-                  <div key={d.doc_id || i} className="bg-slate-50 border border-slate-200 rounded-lg p-3 flex items-center justify-between">
-                    <span className="text-sm text-slate-800 font-medium">{d.doc_name}</span>
-                    <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
-                      d.status === 'submitted' ? 'bg-emerald-100 text-emerald-700'
-                      : d.status === 'missing' ? 'bg-red-100 text-red-700'
-                      : 'bg-amber-100 text-amber-700'
-                    }`}>
-                      {d.status}
-                    </span>
+                  <div key={d.doc_id || i} className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm text-slate-800 font-medium">{d.doc_name}</span>
+                      <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                        d.status === 'submitted' ? 'bg-emerald-100 text-emerald-700'
+                        : d.status === 'missing' ? 'bg-red-100 text-red-700'
+                        : 'bg-amber-100 text-amber-700'
+                      }`}>
+                        {d.status}
+                      </span>
+                    </div>
+
+                    {/* Physical File Paths */}
+                    {d.file_path && (
+                      <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-200/60">
+                        {d.file_path.split(',').map((fp, fIdx) => (
+                          <a
+                            key={fIdx}
+                            href={fp.startsWith('http') ? fp : `http://localhost:5000${fp}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-[10px] font-medium text-amber-700 bg-amber-50 border border-amber-200 hover:bg-amber-100 px-2 py-0.5 rounded flex items-center gap-1 transition"
+                          >
+                            <FileText className="w-3 h-3 text-amber-600" />
+                            {fp.split('-').slice(0, -1).join('-').split('/').pop() || 'Uploaded Document'}
+                          </a>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

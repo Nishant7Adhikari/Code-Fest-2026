@@ -91,6 +91,7 @@ db.exec(`
     doc_id INTEGER PRIMARY KEY AUTOINCREMENT,
     case_id INTEGER NOT NULL,
     doc_name TEXT NOT NULL,
+    file_path TEXT,
     status TEXT CHECK(status IN ('required', 'submitted', 'missing')) DEFAULT 'missing',
     FOREIGN KEY(case_id) REFERENCES cases(case_id) ON DELETE CASCADE
   );
@@ -105,6 +106,13 @@ db.exec(`
     FOREIGN KEY(case_id) REFERENCES cases(case_id) ON DELETE CASCADE
   );
 `);
+
+// Migration helper for existing databases
+try {
+  db.exec('ALTER TABLE documents ADD COLUMN file_path TEXT;');
+} catch (e) {
+  // Column already exists, ignore
+}
 
 // Auto-seeding routine if cases table is empty
 const countStmt = db.prepare('SELECT COUNT(*) as count FROM cases');
