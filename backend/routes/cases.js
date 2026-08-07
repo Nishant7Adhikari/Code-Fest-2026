@@ -1,0 +1,279 @@
+const express = require('express');
+const router = express.Router();
+const db = require('../db');
+
+/**
+ * POST /api/cases
+ * Registers a new case with parties, initial hearing, document requirements, and notifications.
+ */
+router.post('/', (req, res) => {
+  try {
+    const { case_number, type, judge_name, summary, hearing_date, parties = [], documents = [] } = req.body;
+
+    if (!case_number || !type) {
+      return res.status(400).json({ error: 'case_number and type are required fields.' });
+    }
+
+    const insertCaseStmt = db.prepare(`
+      INSERT INTO cases (case_number, type, judge_name, summary)
+      VALUES (?, ?, ?, ?)
+    `);
+
+    const insertPartyStmt = db.prepare(`
+      INSERT INTO parties (case_id, name, role, phone, email)
+      VALUES (?, ?, ?, ?, ?)
+    `);
+
+    const insertHearingStmt = db.prepare(`
+      INSERT INTO hearings (case_id, date, status, reason)
+      VALUES (?, ?, ?, ?)
+    `);
+
+    const insertDocStmt = db.prepare(`
+      INSERT INTO documents (case_id, doc_name, status)
+      VALUES (?, ?, ?)
+    `);
+
+    const insertNotifStmt = db.prepare(`
+      INSERT INTO notifications (case_id, recipient_phone, message, channel)
+      VALUES (?, ?, ?, ?)
+    `);
+
+    let newCaseId;
+
+    const createTransaction = db.transaction(() => {
+      const caseResult = insertCaseStmt.run(
+        case_number,
+        type,
+        judge_name || null,
+        summary || null
+      );
+      newCaseId = caseResult.lastInsertRowid;
+
+      // 2. Insert parties
+      for (const party of parties) {
+        insertPartyStmt.run(
+          newCaseId,
+          party.name,
+          party.role || 'plaintiff',
+          party.phone || null,
+          party.email || null
+        );
+      }
+
+      // 3. Insert initial hearing
+      const hDate = hearing_date || new Date().toISOString().split('T')[0];
+      insertHearingStmt.run(newCaseId, hDate, 'scheduled', 'Initial Hearing');
+
+      // 4. Insert documents
+      for (const doc of documents) {
+        const docName = typeof doc === 'string' ? doc : (doc.doc_name || doc.name);
+        const docStatus = typeof doc === 'object' && doc.status ? doc.status : 'missing';
+        if (docName) {
+          insertDocStmt.run(newCaseId, docName, docStatus);
+        }
+      }
+
+      // 5. Insert welcome notifications
+      const notifMsg = `Case ${case_number} registered. Initial hearing scheduled for ${hDate}.`;
+      if (parties.length > 0) {
+        for (const party of parties) {
+          if (party.phone) {
+            insertNotifStmt.run(newCaseId, party.phone, notifMsg, 'WhatsApp');
+          }
+        }
+      } else {
+        insertNotifStmt.run(newCaseId, null, notifMsg, 'in-app');
+      }
+    });
+
+    createTransaction();
+
+    // 6. Asynchronously dispatch real WhatsApp messages via OpenWA API
+    const partiesToNotify = parties.filter(p => p.phone);
+    if (partiesToNotify.length > 0) {
+      const notifMsg = `Case ${case_number} registered. Initial hearing scheduled for ${hearing_date || new Date().toISOString().split('T')[0]}.`;
+      (async () => {
+        const apiKey = process.env.OPENWA_API_KEY;
+        const sessionId = process.env.OPENWA_SESSION_ID || 'default';
+        const openwaUrl = process.env.OPENWA_URL || 'http://localhost:2785';
+
+        if (!apiKey) {
+          console.warn('OPENWA_API_KEY not set. Skipping real WhatsApp dispatch for case filing.');
+          return;
+        }
+
+        for (const party of partiesToNotify) {
+          const phone = party.phone;
+          const waPhone = phone.startsWith('977') ? phone : `977${phone}`;
+          const chatId = `${waPhone}@c.us`;
+
+          const waMessage = `🏛️ *Nyaya Sathi — Court Notice*\n\nDear ${party.name},\n\nYour case *${case_number}* has been registered successfully.\n\n📅 *Initial Hearing Date:* ${hearing_date || new Date().toISOString().split('T')[0]}\n\nPlease ensure your presence on the scheduled date.\n\n— District Court Registry`;
+
+          try {
+            const waRes = await fetch(`${openwaUrl}/api/sessions/${sessionId}/messages/send-text`, {
+              method: 'POST',
+              headers: {
+                'X-API-Key': apiKey,
+                'Content-Type': 'application/json'
+              },
+              body: JSON.stringify({
+                chatId: chatId,
+                text: waMessage
+              })
+            });
+
+            if (!waRes.ok) {
+              console.error(`Failed to send WhatsApp to ${chatId}: ${waRes.status} ${waRes.statusText}`);
+            } else {
+              console.log(`Successfully dispatched WhatsApp case-filing notice to ${chatId}`);
+            }
+          } catch (err) {
+            console.error(`Network error dispatching WhatsApp to ${chatId}:`, err.message);
+          }
+        }
+      })();
+    }
+
+    return res.status(201).json({
+      success: true,
+      case_id: newCaseId,
+      case_number: case_number
+    });
+
+  } catch (error) {
+    console.error('Error creating case:', error);
+    if (error.code === 'SQLITE_CONSTRAINT_UNIQUE' || error.message.includes('UNIQUE constraint failed')) {
+      return res.status(409).json({ error: `Case number '${req.body.case_number}' already exists.` });
+    }
+    return res.status(500).json({ error: 'Failed to create case', details: error.message });
+  }
+});
+
+/**
+ * GET /api/cases
+ * List all cases or search by case_number, party name, or phone.
+ */
+router.get('/', (req, res) => {
+  try {
+    const search = req.query.search ? req.query.search.trim() : '';
+
+    let casesQuery = `
+      SELECT DISTINCT c.*
+      FROM cases c
+      LEFT JOIN parties p ON c.case_id = p.case_id
+    `;
+    const params = [];
+
+    if (search) {
+      casesQuery += `
+        WHERE c.case_number LIKE ?
+           OR p.name LIKE ?
+           OR p.phone LIKE ?
+      `;
+      const searchPattern = `%${search}%`;
+      params.push(searchPattern, searchPattern, searchPattern);
+    }
+
+    casesQuery += ` ORDER BY c.created_at DESC`;
+
+    const cases = db.prepare(casesQuery).all(...params);
+
+    const getPartiesStmt = db.prepare('SELECT party_id, name, role, phone, email FROM parties WHERE case_id = ?');
+    const getLatestHearingStmt = db.prepare('SELECT date, status FROM hearings WHERE case_id = ? ORDER BY hearing_id DESC LIMIT 1');
+    const countMissingDocsStmt = db.prepare("SELECT COUNT(*) as count FROM documents WHERE case_id = ? AND status = 'missing'");
+
+    const result = cases.map(c => {
+      const parties = getPartiesStmt.all(c.case_id);
+      const latestHearing = getLatestHearingStmt.get(c.case_id);
+      const missingCount = countMissingDocsStmt.get(c.case_id);
+
+      return {
+        ...c,
+        next_hearing: latestHearing ? latestHearing.date : null,
+        hearing_status: latestHearing ? latestHearing.status : null,
+        missing_docs_count: missingCount ? missingCount.count : 0,
+        parties: parties
+      };
+    });
+
+    return res.json(result);
+  } catch (error) {
+    console.error('Error fetching cases:', error);
+    return res.status(500).json({ error: 'Failed to fetch cases', details: error.message });
+  }
+});
+
+/**
+ * GET /api/cases/:id
+ * Retrieve full details, history, parties, documents, and notifications by numeric case_id or string case_number.
+ */
+router.get('/:id', (req, res) => {
+  try {
+    const param = req.params.id;
+    const isNumeric = /^\d+$/.test(param);
+
+    let caseRecord;
+    if (isNumeric) {
+      caseRecord = db.prepare('SELECT * FROM cases WHERE case_id = ?').get(parseInt(param, 10));
+    } else {
+      caseRecord = db.prepare('SELECT * FROM cases WHERE case_number = ?').get(param);
+    }
+
+    if (!caseRecord) {
+      return res.status(404).json({ error: `Case not found with ID/Number '${param}'` });
+    }
+
+    const caseId = caseRecord.case_id;
+
+    const parties = db.prepare('SELECT * FROM parties WHERE case_id = ? ORDER BY party_id ASC').all(caseId);
+    const hearings = db.prepare('SELECT * FROM hearings WHERE case_id = ? ORDER BY hearing_id ASC').all(caseId);
+    const documents = db.prepare('SELECT * FROM documents WHERE case_id = ? ORDER BY doc_id ASC').all(caseId);
+    const notifications = db.prepare('SELECT * FROM notifications WHERE case_id = ? ORDER BY sent_at DESC').all(caseId);
+
+    return res.json({
+      case: caseRecord,
+      parties: parties,
+      hearings: hearings,
+      documents: documents,
+      notifications: notifications
+    });
+  } catch (error) {
+    console.error('Error fetching case detail:', error);
+    return res.status(500).json({ error: 'Failed to fetch case detail', details: error.message });
+  }
+});
+
+/**
+ * PATCH /api/cases/:id/documents/:docId
+ * Update a document's status ('submitted' | 'required' | 'missing')
+ */
+router.patch('/:id/documents/:docId', (req, res) => {
+  try {
+    const { docId } = req.params;
+    const { status } = req.body;
+
+    const validStatuses = ['submitted', 'required', 'missing'];
+    if (!status || !validStatuses.includes(status)) {
+      return res.status(400).json({ error: `Invalid status. Must be one of: ${validStatuses.join(', ')}` });
+    }
+
+    const docRecord = db.prepare('SELECT * FROM documents WHERE doc_id = ?').get(docId);
+    if (!docRecord) {
+      return res.status(404).json({ error: `Document with ID ${docId} not found.` });
+    }
+
+    db.prepare('UPDATE documents SET status = ? WHERE doc_id = ?').run(status, docId);
+
+    return res.json({
+      success: true,
+      doc_id: parseInt(docId, 10),
+      status: status
+    });
+  } catch (error) {
+    console.error('Error updating document status:', error);
+    return res.status(500).json({ error: 'Failed to update document status', details: error.message });
+  }
+});
+
+module.exports = router;
