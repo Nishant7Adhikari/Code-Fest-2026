@@ -61,9 +61,14 @@ export default function PdfUploader({ onExtracted }) {
 
   // Fallback mock extraction when API is not available
   const getFallbackData = () => ({
+    case_number: 'KTM-2026-9999',
     type: 'civil',
-    plaintiff_name: 'Extracted Plaintiff Name',
-    defendant_name: 'Extracted Defendant Name',
+    judge_name: 'Hon. R. Sharma',
+    hearing_date: new Date().toISOString().split('T')[0],
+    parties: [
+      { name: 'Extracted Plaintiff Name', role: 'plaintiff', phone: '9841234567', email: 'plaintiff@example.com' },
+      { name: 'Extracted Defendant Name', role: 'defendant', phone: '9818765432', email: 'defendant@example.com' }
+    ],
     summary: 'This is an AI-extracted summary of the uploaded court document. The system detected key legal claims and procedural details from the PDF content.',
     required_documents: [
       'Citizenship Certificate Copy',
@@ -275,27 +280,27 @@ export default function PdfUploader({ onExtracted }) {
                 </p>
               </div>
 
-              {/* Plaintiff */}
-              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
-                <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-                  Plaintiff
-                </label>
-                <p className="font-bold text-slate-900 text-sm mt-0.5 flex items-center gap-1.5">
-                  <User className="w-4 h-4 text-emerald-600" />
-                  {extractedData.plaintiff_name || 'N/A'}
-                </p>
-              </div>
-
-              {/* Defendant */}
-              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
-                <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-                  Defendant
-                </label>
-                <p className="font-bold text-slate-900 text-sm mt-0.5 flex items-center gap-1.5">
-                  <UserX className="w-4 h-4 text-rose-600" />
-                  {extractedData.defendant_name || 'N/A'}
-                </p>
-              </div>
+              {/* Parties */}
+              {extractedData.parties && extractedData.parties.length > 0 && (
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+                  <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                    Extracted Parties ({extractedData.parties.length})
+                  </label>
+                  <div className="space-y-1.5 mt-1.5">
+                    {extractedData.parties.map((p, i) => (
+                      <p key={i} className="font-bold text-slate-900 text-sm flex items-center justify-between">
+                        <span className="flex items-center gap-1.5">
+                          {p.role === 'defendant' ? <UserX className="w-4 h-4 text-rose-600" /> : <User className="w-4 h-4 text-emerald-600" />}
+                          {p.name}
+                        </span>
+                        <span className="text-[10px] uppercase font-bold text-slate-500 bg-slate-200 px-1.5 py-0.5 rounded">
+                          {p.role}
+                        </span>
+                      </p>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Summary */}
               <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 sm:col-span-2">

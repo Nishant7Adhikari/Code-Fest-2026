@@ -85,12 +85,7 @@ export default function AdminDashboard() {
     judge_name: '',
     hearing_date: '',
     summary: '',
-    plaintiff_name: '',
-    plaintiff_phone: '',
-    plaintiff_email: '',
-    defendant_name: '',
-    defendant_phone: '',
-    defendant_email: '',
+    parties: [],
     documents: ''
   });
   const [submitting, setSubmitting] = useState(false);
@@ -143,10 +138,12 @@ export default function AdminDashboard() {
   const handlePdfExtracted = (data) => {
     setFormData(prev => ({
       ...prev,
+      case_number: data.case_number || prev.case_number,
       type: data.type || prev.type,
-      plaintiff_name: data.plaintiff_name || prev.plaintiff_name,
-      defendant_name: data.defendant_name || prev.defendant_name,
+      judge_name: data.judge_name || prev.judge_name,
+      hearing_date: data.hearing_date || prev.hearing_date,
       summary: data.summary || prev.summary,
+      parties: data.parties && data.parties.length > 0 ? data.parties : prev.parties,
       documents: data.required_documents
         ? data.required_documents.join(', ')
         : prev.documents
@@ -159,24 +156,6 @@ export default function AdminDashboard() {
     setSubmitting(true);
     setSubmitError(null);
 
-    const parties = [];
-    if (formData.plaintiff_name) {
-      parties.push({
-        name: formData.plaintiff_name,
-        role: 'plaintiff',
-        phone: formData.plaintiff_phone || null,
-        email: formData.plaintiff_email || null
-      });
-    }
-    if (formData.defendant_name) {
-      parties.push({
-        name: formData.defendant_name,
-        role: 'defendant',
-        phone: formData.defendant_phone || null,
-        email: formData.defendant_email || null
-      });
-    }
-
     const documents = formData.documents
       ? formData.documents.split(',').map(d => d.trim()).filter(Boolean)
       : [];
@@ -188,7 +167,7 @@ export default function AdminDashboard() {
         judge_name: formData.judge_name || null,
         summary: formData.summary || null,
         hearing_date: formData.hearing_date || null,
-        parties,
+        parties: formData.parties,
         documents
       });
 
@@ -202,12 +181,7 @@ export default function AdminDashboard() {
           judge_name: '',
           hearing_date: '',
           summary: '',
-          plaintiff_name: '',
-          plaintiff_phone: '',
-          plaintiff_email: '',
-          defendant_name: '',
-          defendant_phone: '',
-          defendant_email: '',
+          parties: [],
           documents: ''
         });
         fetchCases();
@@ -545,64 +519,102 @@ export default function AdminDashboard() {
                   />
                 </div>
 
-                {/* Plaintiff Section */}
-                <div className="bg-emerald-50/50 border border-emerald-200 rounded-xl p-4 space-y-3">
-                  <h5 className="text-xs font-bold text-emerald-700 uppercase tracking-wider">
-                    Plaintiff Details
-                  </h5>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <input
-                      type="text"
-                      value={formData.plaintiff_name}
-                      onChange={(e) => setFormData(p => ({ ...p, plaintiff_name: e.target.value }))}
-                      placeholder="Full Name"
-                      className="px-3 py-2 bg-white border border-emerald-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400 transition"
-                    />
-                    <input
-                      type="text"
-                      value={formData.plaintiff_phone}
-                      onChange={(e) => setFormData(p => ({ ...p, plaintiff_phone: e.target.value }))}
-                      placeholder="Phone Number"
-                      className="px-3 py-2 bg-white border border-emerald-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400 transition"
-                    />
-                    <input
-                      type="email"
-                      value={formData.plaintiff_email}
-                      onChange={(e) => setFormData(p => ({ ...p, plaintiff_email: e.target.value }))}
-                      placeholder="Email Address"
-                      className="px-3 py-2 bg-white border border-emerald-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400 transition"
-                    />
+                {/* Dynamic Parties Section */}
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h5 className="text-xs font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
+                      <User className="w-4 h-4" /> Parties Involved
+                    </h5>
+                    <button
+                      type="button"
+                      onClick={() => setFormData(p => ({ ...p, parties: [...p.parties, { name: '', role: 'plaintiff', phone: '', email: '' }] }))}
+                      className="text-xs font-bold text-emerald-600 hover:text-emerald-700 flex items-center gap-1 bg-emerald-50 px-2.5 py-1.5 rounded-lg border border-emerald-200 transition"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Add Party
+                    </button>
                   </div>
-                </div>
 
-                {/* Defendant Section */}
-                <div className="bg-rose-50/50 border border-rose-200 rounded-xl p-4 space-y-3">
-                  <h5 className="text-xs font-bold text-rose-700 uppercase tracking-wider">
-                    Defendant Details
-                  </h5>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <input
-                      type="text"
-                      value={formData.defendant_name}
-                      onChange={(e) => setFormData(p => ({ ...p, defendant_name: e.target.value }))}
-                      placeholder="Full Name"
-                      className="px-3 py-2 bg-white border border-rose-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-rose-400 transition"
-                    />
-                    <input
-                      type="text"
-                      value={formData.defendant_phone}
-                      onChange={(e) => setFormData(p => ({ ...p, defendant_phone: e.target.value }))}
-                      placeholder="Phone Number"
-                      className="px-3 py-2 bg-white border border-rose-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-rose-400 transition"
-                    />
-                    <input
-                      type="email"
-                      value={formData.defendant_email}
-                      onChange={(e) => setFormData(p => ({ ...p, defendant_email: e.target.value }))}
-                      placeholder="Email Address"
-                      className="px-3 py-2 bg-white border border-rose-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-rose-400 transition"
-                    />
-                  </div>
+                  {formData.parties.length === 0 ? (
+                    <div className="text-center p-6 border-2 border-dashed border-slate-300 rounded-xl bg-white text-slate-500 text-sm">
+                      No parties added yet. Click "Add Party" or use AI Extraction.
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {formData.parties.map((party, index) => (
+                        <div key={index} className="bg-white border border-slate-200 rounded-lg p-3 relative shadow-sm">
+                          <button
+                            type="button"
+                            onClick={() => setFormData(p => ({ ...p, parties: p.parties.filter((_, i) => i !== index) }))}
+                            className="absolute top-2 right-2 p-1 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded transition"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                          
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-2">
+                            <div>
+                              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Role</label>
+                              <select
+                                value={party.role}
+                                onChange={(e) => {
+                                  const newParties = [...formData.parties];
+                                  newParties[index].role = e.target.value;
+                                  setFormData(p => ({ ...p, parties: newParties }));
+                                }}
+                                className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded text-sm focus:outline-none focus:ring-2 focus:ring-amber-400 transition"
+                              >
+                                <option value="plaintiff">Plaintiff (Vadi)</option>
+                                <option value="defendant">Defendant (Prativadi)</option>
+                                <option value="prosecutor">Prosecutor</option>
+                                <option value="lawyer">Lawyer</option>
+                              </select>
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Full Name</label>
+                              <input
+                                type="text"
+                                value={party.name}
+                                onChange={(e) => {
+                                  const newParties = [...formData.parties];
+                                  newParties[index].name = e.target.value;
+                                  setFormData(p => ({ ...p, parties: newParties }));
+                                }}
+                                placeholder="Name"
+                                className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded text-sm focus:outline-none focus:ring-2 focus:ring-amber-400 transition"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Phone Number</label>
+                              <input
+                                type="text"
+                                value={party.phone || ''}
+                                onChange={(e) => {
+                                  const newParties = [...formData.parties];
+                                  newParties[index].phone = e.target.value;
+                                  setFormData(p => ({ ...p, parties: newParties }));
+                                }}
+                                placeholder="Phone (Optional)"
+                                className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded text-sm focus:outline-none focus:ring-2 focus:ring-amber-400 transition"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Email</label>
+                              <input
+                                type="email"
+                                value={party.email || ''}
+                                onChange={(e) => {
+                                  const newParties = [...formData.parties];
+                                  newParties[index].email = e.target.value;
+                                  setFormData(p => ({ ...p, parties: newParties }));
+                                }}
+                                placeholder="Email (Optional)"
+                                className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded text-sm focus:outline-none focus:ring-2 focus:ring-amber-400 transition"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {/* Required Documents */}

@@ -79,7 +79,7 @@ router.post('/', (req, res) => {
       if (parties.length > 0) {
         for (const party of parties) {
           if (party.phone) {
-            insertNotifStmt.run(newCaseId, party.phone, notifMsg, 'in-app');
+            insertNotifStmt.run(newCaseId, party.phone, notifMsg, 'WhatsApp');
           }
         }
       } else {
@@ -88,6 +88,52 @@ router.post('/', (req, res) => {
     });
 
     createTransaction();
+
+    // 6. Asynchronously dispatch real WhatsApp messages via OpenWA API
+    const partiesToNotify = parties.filter(p => p.phone);
+    if (partiesToNotify.length > 0) {
+      const notifMsg = `Case ${case_number} registered. Initial hearing scheduled for ${hearing_date || new Date().toISOString().split('T')[0]}.`;
+      (async () => {
+        const apiKey = process.env.OPENWA_API_KEY;
+        const sessionId = process.env.OPENWA_SESSION_ID || 'default';
+        const openwaUrl = process.env.OPENWA_URL || 'http://localhost:2785';
+
+        if (!apiKey) {
+          console.warn('OPENWA_API_KEY not set. Skipping real WhatsApp dispatch for case filing.');
+          return;
+        }
+
+        for (const party of partiesToNotify) {
+          const phone = party.phone;
+          const waPhone = phone.startsWith('977') ? phone : `977${phone}`;
+          const chatId = `${waPhone}@c.us`;
+
+          const waMessage = `🏛️ *Nyaya Sathi — Court Notice*\n\nDear ${party.name},\n\nYour case *${case_number}* has been registered successfully.\n\n📅 *Initial Hearing Date:* ${hearing_date || new Date().toISOString().split('T')[0]}\n\nPlease ensure your presence on the scheduled date.\n\n— District Court Registry`;
+
+          try {
+            const waRes = await fetch(`${openwaUrl}/api/sessions/${sessionId}/messages/send-text`, {
+              method: 'POST',
+              headers: {
+                'X-API-Key': apiKey,
+                'Content-Type': 'application/json'
+              },
+              body: JSON.stringify({
+                chatId: chatId,
+                text: waMessage
+              })
+            });
+
+            if (!waRes.ok) {
+              console.error(`Failed to send WhatsApp to ${chatId}: ${waRes.status} ${waRes.statusText}`);
+            } else {
+              console.log(`Successfully dispatched WhatsApp case-filing notice to ${chatId}`);
+            }
+          } catch (err) {
+            console.error(`Network error dispatching WhatsApp to ${chatId}:`, err.message);
+          }
+        }
+      })();
+    }
 
     return res.status(201).json({
       success: true,
