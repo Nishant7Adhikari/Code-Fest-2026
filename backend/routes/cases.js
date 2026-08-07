@@ -1,14 +1,59 @@
 const express = require('express');
 const router = express.Router();
 const db = require('../db');
+const fs = require('fs');
+const path = require('path');
+const multer = require('multer');
+
+// Configure upload storage directory for physical case file uploads
+const uploadDir = path.join(__dirname, '..', 'uploads');
+if (!fs.existsSync(uploadDir)) {
+  fs.mkdirSync(uploadDir, { recursive: true });
+}
+
+const storage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    cb(null, uploadDir);
+  },
+  filename: (req, file, cb) => {
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+    const ext = path.extname(file.originalname);
+    const safeName = path.basename(file.originalname, ext).replace(/[^a-zA-Z0-9_-]/g, '_');
+    cb(null, `${safeName}-${uniqueSuffix}${ext}`);
+  }
+});
+
+const upload = multer({
+  storage: storage,
+  limits: { fileSize: 5 * 1024 * 1024 } // Enforce 5MB max file size
+});
 
 /**
  * POST /api/cases
- * Registers a new case with parties, initial hearing, document requirements, and notifications.
+ * Registers a new case with parties, initial hearing, document requirements (with file uploads), and notifications.
  */
-router.post('/', (req, res) => {
+router.post('/', upload.any(), (req, res) => {
   try {
-    const { case_number, type, judge_name, summary, hearing_date, parties = [], documents = [], skip_notification = false, custom_message = null } = req.body;
+    const { case_number, type, judge_name, summary, hearing_date } = req.body;
+    let parties = req.body.parties || [];
+    let documents = req.body.documents || [];
+
+    // Parse stringified JSON fields if received from FormData
+    if (typeof parties === 'string') {
+      try {
+        parties = JSON.parse(parties);
+      } catch (e) {
+        parties = [];
+      }
+    }
+
+    if (typeof documents === 'string') {
+      try {
+        documents = JSON.parse(documents);
+      } catch (e) {
+        documents = documents.split(',').map(d => d.trim()).filter(Boolean);
+      }
+    }
 
     if (!case_number || !type) {
       return res.status(400).json({ error: 'case_number and type are required fields.' });
@@ -30,8 +75,8 @@ router.post('/', (req, res) => {
     `);
 
     const insertDocStmt = db.prepare(`
-      INSERT INTO documents (case_id, doc_name, status)
-      VALUES (?, ?, ?)
+      INSERT INTO documents (case_id, doc_name, file_path, status)
+      VALUES (?, ?, ?, ?)
     `);
 
     const insertNotifStmt = db.prepare(`
@@ -65,12 +110,27 @@ router.post('/', (req, res) => {
       const hDate = hearing_date || new Date().toISOString().split('T')[0];
       insertHearingStmt.run(newCaseId, hDate, 'scheduled', 'Initial Hearing');
 
-      // 4. Insert documents
-      for (const doc of documents) {
-        const docName = typeof doc === 'string' ? doc : (doc.doc_name || doc.name);
-        const docStatus = typeof doc === 'object' && doc.status ? doc.status : 'missing';
-        if (docName) {
-          insertDocStmt.run(newCaseId, docName, docStatus);
+      // 4. Insert documents and match uploaded files
+      const uploadedFiles = req.files || [];
+
+      for (let i = 0; i < documents.length; i++) {
+        const docItem = documents[i];
+        const docName = typeof docItem === 'string' ? docItem : (docItem.doc_name || docItem.name);
+        if (!docName) continue;
+
+        // Match uploaded files targeting this requirement index (doc_files_i or doc_files_docName)
+        const matchingFiles = uploadedFiles.filter(
+          f => f.fieldname === `doc_files_${i}` || f.fieldname === `doc_files_${docName}`
+        );
+
+        if (matchingFiles.length > 0) {
+          // Join file paths if multiple files uploaded for a single document requirement
+          const filePaths = matchingFiles.map(f => `/uploads/${f.filename}`).join(',');
+          insertDocStmt.run(newCaseId, docName, filePaths, 'submitted');
+        } else {
+          const docStatus = typeof docItem === 'object' && docItem.status ? docItem.status : 'missing';
+          const defaultPath = typeof docItem === 'object' && docItem.file_path ? docItem.file_path : null;
+          insertDocStmt.run(newCaseId, docName, defaultPath, docStatus);
         }
       }
 

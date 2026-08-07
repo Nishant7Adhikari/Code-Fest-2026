@@ -21,8 +21,12 @@ import {
 } from 'lucide-react';
 import PdfUploader from './PdfUploader';
 import RescheduleModal from './RescheduleModal';
+<<<<<<< HEAD
 import MessageConfirmationModal from './MessageConfirmationModal';
 import RejectCaseModal from './RejectCaseModal';
+=======
+import DocumentDropzone from './DocumentDropzone';
+>>>>>>> bf02fdacf2728dc1fc0b0b0cf5371819fe7a0cc1
 
 // Mock fallback data for demo resilience
 const MOCK_CASES = [
@@ -92,6 +96,7 @@ export default function AdminDashboard() {
     parties: [],
     documents: ''
   });
+  const [docFiles, setDocFiles] = useState({}); // { [docIndex]: [File, File] }
   const [submitting, setSubmitting] = useState(false);
   const [submitSuccess, setSubmitSuccess] = useState(false);
   const [submitError, setSubmitError] = useState(null);
@@ -167,7 +172,38 @@ export default function AdminDashboard() {
     e.preventDefault();
     setSubmitError(null);
 
-    const documents = formData.documents
+    // 1. Enforce strict required fields validation
+    if (!formData.type) {
+      setSubmitError('Case Type is required.');
+      return;
+    }
+    if (!formData.judge_name || !formData.judge_name.trim()) {
+      setSubmitError('Judge Name is a required field for case registration.');
+      return;
+    }
+    if (!formData.hearing_date) {
+      setSubmitError('Initial Hearing Date is a required field.');
+      return;
+    }
+
+    // 2. Validate party phone numbers (10 digits starting with 9)
+    const phoneRegex = /^9\d{9}$/;
+    for (let i = 0; i < formData.parties.length; i++) {
+      const party = formData.parties[i];
+      if (party.phone && party.phone.trim()) {
+        const cleanPhone = party.phone.trim();
+        if (!phoneRegex.test(cleanPhone)) {
+          setSubmitError(
+            `Invalid phone number "${cleanPhone}" for ${party.name || 'Party ' + (i + 1)}. Phone number must be 10 digits starting with 9 (e.g., 9841234567).`
+          );
+          return;
+        }
+      }
+    }
+
+    setSubmitting(true);
+
+    const docList = formData.documents
       ? formData.documents.split(',').map(d => d.trim()).filter(Boolean)
       : [];
 
@@ -194,10 +230,33 @@ export default function AdminDashboard() {
     setSubmitError(null);
 
     try {
+<<<<<<< HEAD
       await axios.post('/api/cases', {
         ...pendingCasePayload,
         skip_notification: skipNotification,
         custom_message: customMessage
+=======
+      // Build FormData payload to support file uploads via Multer
+      const bodyFormData = new FormData();
+      bodyFormData.append('case_number', formData.case_number || generateCaseNumber());
+      bodyFormData.append('type', formData.type);
+      bodyFormData.append('judge_name', formData.judge_name.trim());
+      bodyFormData.append('summary', formData.summary || '');
+      bodyFormData.append('hearing_date', formData.hearing_date);
+      bodyFormData.append('parties', JSON.stringify(formData.parties));
+      bodyFormData.append('documents', JSON.stringify(docList));
+
+      // Append attached files per document requirement
+      docList.forEach((_, idx) => {
+        const filesForDoc = docFiles[idx] || [];
+        filesForDoc.forEach(file => {
+          bodyFormData.append(`doc_files_${idx}`, file);
+        });
+      });
+
+      await axios.post('/api/cases', bodyFormData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
+>>>>>>> bf02fdacf2728dc1fc0b0b0cf5371819fe7a0cc1
       });
 
       setShowMsgConfirmModal(false);
@@ -215,6 +274,7 @@ export default function AdminDashboard() {
           parties: [],
           documents: ''
         });
+        setDocFiles({});
         fetchCases();
       }, 1500);
     } catch (err) {
@@ -577,13 +637,14 @@ export default function AdminDashboard() {
                   {/* Judge Name */}
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Judge Name
+                      Judge Name <span className="text-red-500">*</span>
                     </label>
                     <input
                       type="text"
                       value={formData.judge_name}
                       onChange={(e) => setFormData(p => ({ ...p, judge_name: e.target.value }))}
                       placeholder="e.g. Hon. R. Sharma"
+                      required
                       className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 transition"
                     />
                   </div>
@@ -591,12 +652,13 @@ export default function AdminDashboard() {
                   {/* Hearing Date */}
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Initial Hearing Date
+                      Initial Hearing Date <span className="text-red-500">*</span>
                     </label>
                     <input
                       type="date"
                       value={formData.hearing_date}
                       onChange={(e) => setFormData(p => ({ ...p, hearing_date: e.target.value }))}
+                      required
                       className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 transition"
                     />
                   </div>
@@ -714,25 +776,52 @@ export default function AdminDashboard() {
                   )}
                 </div>
 
-                {/* Required Documents */}
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Required Documents (comma-separated)
-                  </label>
-                  <input
-                    type="text"
-                    value={formData.documents}
-                    onChange={(e) => setFormData(p => ({ ...p, documents: e.target.value }))}
-                    placeholder="e.g. Citizenship Certificate, Land Ownership, Survey Map"
-                    className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 transition"
-                  />
+                {/* Required Documents List & Dynamic Dropzones */}
+                <div className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Required Documents (comma-separated list)
+                    </label>
+                    <input
+                      type="text"
+                      value={formData.documents}
+                      onChange={(e) => setFormData(p => ({ ...p, documents: e.target.value }))}
+                      placeholder="e.g. Citizenship Certificate Copy, Land Ownership Certificate (Lalpurja), Court Fee Receipt"
+                      className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 transition"
+                    />
+                  </div>
+
+                  {/* Render Dynamic File Dropzones per Document Requirement */}
                   {formData.documents && (
-                    <div className="flex flex-wrap gap-1.5 mt-2">
-                      {formData.documents.split(',').map((d, i) => d.trim() && (
-                        <span key={i} className="bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-medium px-2 py-0.5 rounded-md">
-                          {d.trim()}
-                        </span>
-                      ))}
+                    <div className="space-y-3 pt-2">
+                      <h5 className="text-xs font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
+                        <Upload className="w-4 h-4 text-amber-600" />
+                        Step 3: Document Upload Dropzones
+                      </h5>
+                      {formData.documents
+                        .split(',')
+                        .map(d => d.trim())
+                        .filter(Boolean)
+                        .map((docName, idx) => (
+                          <DocumentDropzone
+                            key={idx}
+                            docName={docName}
+                            docIndex={idx}
+                            files={docFiles[idx] || []}
+                            onFilesAdd={(newFiles) => {
+                              setDocFiles(prev => ({
+                                ...prev,
+                                [idx]: [...(prev[idx] || []), ...newFiles]
+                              }));
+                            }}
+                            onFileRemove={(fileIdxToRemove) => {
+                              setDocFiles(prev => ({
+                                ...prev,
+                                [idx]: (prev[idx] || []).filter((_, i) => i !== fileIdxToRemove)
+                              }));
+                            }}
+                          />
+                        ))}
                     </div>
                   )}
                 </div>
@@ -905,15 +994,35 @@ function CaseDetailDrawer({ data, onClose }) {
               </h4>
               <div className="space-y-2">
                 {data.documents.map((d, i) => (
-                  <div key={d.doc_id || i} className="bg-slate-50 border border-slate-200 rounded-lg p-3 flex items-center justify-between">
-                    <span className="text-sm text-slate-800 font-medium">{d.doc_name}</span>
-                    <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
-                      d.status === 'submitted' ? 'bg-emerald-100 text-emerald-700'
-                      : d.status === 'missing' ? 'bg-red-100 text-red-700'
-                      : 'bg-amber-100 text-amber-700'
-                    }`}>
-                      {d.status}
-                    </span>
+                  <div key={d.doc_id || i} className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm text-slate-800 font-medium">{d.doc_name}</span>
+                      <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                        d.status === 'submitted' ? 'bg-emerald-100 text-emerald-700'
+                        : d.status === 'missing' ? 'bg-red-100 text-red-700'
+                        : 'bg-amber-100 text-amber-700'
+                      }`}>
+                        {d.status}
+                      </span>
+                    </div>
+
+                    {/* Physical File Paths */}
+                    {d.file_path && (
+                      <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-200/60">
+                        {d.file_path.split(',').map((fp, fIdx) => (
+                          <a
+                            key={fIdx}
+                            href={fp.startsWith('http') ? fp : `http://localhost:5000${fp}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-[10px] font-medium text-amber-700 bg-amber-50 border border-amber-200 hover:bg-amber-100 px-2 py-0.5 rounded flex items-center gap-1 transition"
+                          >
+                            <FileText className="w-3 h-3 text-amber-600" />
+                            {fp.split('-').slice(0, -1).join('-').split('/').pop() || 'Uploaded Document'}
+                          </a>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
