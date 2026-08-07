@@ -10,6 +10,7 @@ import {
   Loader2,
   Send
 } from 'lucide-react';
+import MessageConfirmationModal from './MessageConfirmationModal';
 
 const RESCHEDULE_REASONS = [
   'Judge Unavailable / Judicial Conference',
@@ -27,32 +28,38 @@ export default function RescheduleModal({ caseData, isOpen, onClose, onSuccess }
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
   const [error, setError] = useState(null);
+  const [showMsgConfirm, setShowMsgConfirm] = useState(false);
 
   if (!isOpen || !caseData) return null;
 
   const todayStr = new Date().toISOString().split('T')[0];
-
-  // Find the latest scheduled hearing
   const currentHearing = caseData.next_hearing || caseData.hearings?.[caseData.hearings.length - 1]?.date || 'N/A';
 
-  const handleSubmit = async (e) => {
+  const finalReason = reason === 'Other (Custom Notes)' && notes
+    ? `Other: ${notes}`
+    : notes
+    ? `${reason} — ${notes}`
+    : reason;
+
+  const defaultWaNotice = `🏛️ *Nyaya Sathi — Court Notice*\n\nDear Citizen,\n\nThe hearing for Case *${caseData.case_number || caseData.case_id}* has been rescheduled.\n\n📅 *New Date:* ${newDate}\n📋 *Reason:* ${finalReason}\n\nPlease ensure your presence on the new date.\n\n— District Court Registry`;
+
+  const handleOpenReview = (e) => {
     e.preventDefault();
     if (!newDate || !reason) return;
+    setShowMsgConfirm(true);
+  };
 
+  const handleFinalReschedule = async (customMessage, skipNotif) => {
     setLoading(true);
     setError(null);
-
-    const finalReason = reason === 'Other (Custom Notes)' && notes
-      ? `Other: ${notes}`
-      : notes
-      ? `${reason} — ${notes}`
-      : reason;
 
     try {
       await axios.post('/api/hearings/reschedule', {
         case_id: caseData.case_id,
         new_date: newDate,
-        reason: finalReason
+        reason: finalReason,
+        skip_notification: skipNotif,
+        custom_message: customMessage
       });
 
       setSuccess(true);
@@ -61,6 +68,7 @@ export default function RescheduleModal({ caseData, isOpen, onClose, onSuccess }
         setNewDate('');
         setReason('');
         setNotes('');
+        setShowMsgConfirm(false);
         if (onSuccess) onSuccess();
         onClose();
       }, 2000);
@@ -68,7 +76,7 @@ export default function RescheduleModal({ caseData, isOpen, onClose, onSuccess }
       console.error('Reschedule error:', err);
       setError(
         err.response?.data?.error ||
-        'Failed to reschedule hearing. The /api/hearings/reschedule endpoint may not be available yet.'
+        'Failed to reschedule hearing.'
       );
     } finally {
       setLoading(false);
@@ -120,7 +128,7 @@ export default function RescheduleModal({ caseData, isOpen, onClose, onSuccess }
         )}
 
         {/* Form Body */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-5">
+        <form onSubmit={handleOpenReview} className="p-6 space-y-5">
           {/* Read-only Case Info */}
           <div className="grid grid-cols-2 gap-3">
             <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
@@ -212,13 +220,27 @@ export default function RescheduleModal({ caseData, isOpen, onClose, onSuccess }
               ) : (
                 <>
                   <Send className="w-4 h-4" />
-                  Confirm Reschedule
+                  Review WhatsApp Notice
                 </>
               )}
             </button>
           </div>
         </form>
       </div>
+
+      {/* Confirmation Modal */}
+      {showMsgConfirm && (
+        <MessageConfirmationModal
+          isOpen={showMsgConfirm}
+          onClose={() => setShowMsgConfirm(false)}
+          title="Confirm Hearing Reschedule Notice"
+          subtitle={`Review automated notification for Case #${caseData.case_number || caseData.case_id}`}
+          recipients={caseData.parties || []}
+          defaultMessage={defaultWaNotice}
+          onConfirm={(customMsg, skipNotif) => handleFinalReschedule(customMsg, skipNotif)}
+          actionLoading={loading}
+        />
+      )}
     </div>
   );
 }

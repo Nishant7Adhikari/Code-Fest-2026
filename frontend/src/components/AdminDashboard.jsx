@@ -15,10 +15,14 @@ import {
   CheckCircle2,
   AlertTriangle,
   Layers,
-  ChevronDown
+  ChevronDown,
+  User,
+  Ban
 } from 'lucide-react';
 import PdfUploader from './PdfUploader';
 import RescheduleModal from './RescheduleModal';
+import MessageConfirmationModal from './MessageConfirmationModal';
+import RejectCaseModal from './RejectCaseModal';
 
 // Mock fallback data for demo resilience
 const MOCK_CASES = [
@@ -92,6 +96,14 @@ export default function AdminDashboard() {
   const [submitSuccess, setSubmitSuccess] = useState(false);
   const [submitError, setSubmitError] = useState(null);
 
+  // Message Confirmation Modal state (Task 3 — Pahichan)
+  const [showMsgConfirmModal, setShowMsgConfirmModal] = useState(false);
+  const [pendingCasePayload, setPendingCasePayload] = useState(null);
+
+  // Reject Case Modal state (Task 3 — Pahichan)
+  const [selectedCaseForReject, setSelectedCaseForReject] = useState(null);
+  const [rejectLoading, setRejectLoading] = useState(false);
+
   const fetchCases = useCallback(async () => {
     setLoadingCases(true);
     try {
@@ -150,31 +162,50 @@ export default function AdminDashboard() {
     }));
   };
 
-  // Submit new case
-  const handleSubmitCase = async (e) => {
+  // Step 1: Validate and show message confirmation modal
+  const handleSubmitCase = (e) => {
     e.preventDefault();
-    setSubmitting(true);
     setSubmitError(null);
 
     const documents = formData.documents
       ? formData.documents.split(',').map(d => d.trim()).filter(Boolean)
       : [];
 
+    const caseNum = formData.case_number || generateCaseNumber();
+    const hDate = formData.hearing_date || new Date().toISOString().split('T')[0];
+
+    const payload = {
+      case_number: caseNum,
+      type: formData.type,
+      judge_name: formData.judge_name || null,
+      summary: formData.summary || null,
+      hearing_date: hDate,
+      parties: formData.parties,
+      documents
+    };
+
+    setPendingCasePayload(payload);
+    setShowMsgConfirmModal(true);
+  };
+
+  // Step 2: Actually submit after message review
+  const handleFinalCaseSubmit = async (customMessage, skipNotification) => {
+    setSubmitting(true);
+    setSubmitError(null);
+
     try {
       await axios.post('/api/cases', {
-        case_number: formData.case_number || generateCaseNumber(),
-        type: formData.type,
-        judge_name: formData.judge_name || null,
-        summary: formData.summary || null,
-        hearing_date: formData.hearing_date || null,
-        parties: formData.parties,
-        documents
+        ...pendingCasePayload,
+        skip_notification: skipNotification,
+        custom_message: customMessage
       });
 
+      setShowMsgConfirmModal(false);
       setSubmitSuccess(true);
       setTimeout(() => {
         setSubmitSuccess(false);
         setShowCreateModal(false);
+        setPendingCasePayload(null);
         setFormData({
           case_number: '',
           type: 'civil',
@@ -192,6 +223,27 @@ export default function AdminDashboard() {
       );
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  // Case Rejection handler (Task 3 — Pahichan)
+  const handleRejectCase = async (rejectionReason, skipNotification, customMessage) => {
+    if (!selectedCaseForReject) return;
+    setRejectLoading(true);
+    try {
+      await axios.patch(`/api/cases/${selectedCaseForReject.case_id}/reject`, {
+        rejection_reason: rejectionReason,
+        skip_notification: skipNotification,
+        custom_message: customMessage
+      });
+      setSelectedCaseForReject(null);
+      fetchCases();
+    } catch (err) {
+      console.error('Reject case error:', err);
+      // Still close modal for demo resilience
+      setSelectedCaseForReject(null);
+    } finally {
+      setRejectLoading(false);
     }
   };
 
@@ -279,20 +331,21 @@ export default function AdminDashboard() {
                 <th className="text-left px-4 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider hidden md:table-cell">Judge</th>
                 <th className="text-left px-4 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">Next Hearing</th>
                 <th className="text-left px-4 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">Docs</th>
+                <th className="text-left px-4 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">Status</th>
                 <th className="text-right px-4 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {loadingCases ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-12 text-center">
+                  <td colSpan={7} className="px-4 py-12 text-center">
                     <Loader2 className="w-6 h-6 animate-spin text-amber-600 mx-auto" />
                     <p className="text-slate-500 text-xs mt-2">Loading cases...</p>
                   </td>
                 </tr>
               ) : cases.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-12 text-center">
+                  <td colSpan={7} className="px-4 py-12 text-center">
                     <Scale className="w-8 h-8 text-slate-300 mx-auto" />
                     <p className="text-slate-500 text-sm mt-2">No cases found</p>
                   </td>
@@ -346,6 +399,17 @@ export default function AdminDashboard() {
                         </span>
                       )}
                     </td>
+                    <td className="px-4 py-3">
+                      {c.status === 'rejected' ? (
+                        <span className="bg-red-100 text-red-700 border border-red-200 text-[10px] font-bold uppercase px-2 py-0.5 rounded-full">
+                          Rejected
+                        </span>
+                      ) : (
+                        <span className="bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] font-bold uppercase px-2 py-0.5 rounded-full">
+                          {c.status || 'Active'}
+                        </span>
+                      )}
+                    </td>
                     <td className="px-4 py-3 text-right">
                       <div className="flex items-center justify-end gap-1.5">
                         <button
@@ -354,12 +418,22 @@ export default function AdminDashboard() {
                         >
                           <Eye className="w-3.5 h-3.5" /> View
                         </button>
-                        <button
-                          onClick={() => setSelectedCaseForReschedule(c)}
-                          className="px-2.5 py-1.5 text-xs font-semibold bg-amber-100 hover:bg-amber-200 text-amber-700 rounded-lg transition flex items-center gap-1"
-                        >
-                          <RefreshCw className="w-3.5 h-3.5" /> Reschedule
-                        </button>
+                        {c.status !== 'rejected' && (
+                          <>
+                            <button
+                              onClick={() => setSelectedCaseForReschedule(c)}
+                              className="px-2.5 py-1.5 text-xs font-semibold bg-amber-100 hover:bg-amber-200 text-amber-700 rounded-lg transition flex items-center gap-1"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" /> Reschedule
+                            </button>
+                            <button
+                              onClick={() => setSelectedCaseForReject(c)}
+                              className="px-2.5 py-1.5 text-xs font-semibold bg-red-100 hover:bg-red-200 text-red-700 rounded-lg transition flex items-center gap-1"
+                            >
+                              <Ban className="w-3.5 h-3.5" /> Reject
+                            </button>
+                          </>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -377,6 +451,29 @@ export default function AdminDashboard() {
         onClose={() => setSelectedCaseForReschedule(null)}
         onSuccess={fetchCases}
       />
+
+      {/* Reject Case Modal (Task 3 — Pahichan) */}
+      <RejectCaseModal
+        isOpen={!!selectedCaseForReject}
+        onClose={() => setSelectedCaseForReject(null)}
+        caseData={selectedCaseForReject}
+        onConfirmReject={handleRejectCase}
+        actionLoading={rejectLoading}
+      />
+
+      {/* Message Confirmation Modal for Case Registration (Task 3 — Pahichan) */}
+      {showMsgConfirmModal && pendingCasePayload && (
+        <MessageConfirmationModal
+          isOpen={showMsgConfirmModal}
+          onClose={() => setShowMsgConfirmModal(false)}
+          title="Confirm Case Filing Notification"
+          subtitle={`Review WhatsApp notice for Case #${pendingCasePayload.case_number}`}
+          recipients={pendingCasePayload.parties || []}
+          defaultMessage={`🏛️ *Nyaya Sathi — Court Notice*\n\nDear Citizen,\n\nYour case *${pendingCasePayload.case_number}* has been registered successfully.\n\n📅 *Initial Hearing Date:* ${pendingCasePayload.hearing_date}\n\nPlease ensure your presence on the scheduled date.\n\n— District Court Registry`}
+          onConfirm={handleFinalCaseSubmit}
+          actionLoading={submitting}
+        />
+      )}
 
       {/* Case View Detail Drawer */}
       {selectedCaseForView && caseViewData && (
