@@ -34,7 +34,8 @@ const upload = multer({
  */
 router.post('/', upload.any(), (req, res) => {
   try {
-    const { case_number, type, judge_name, summary, hearing_date } = req.body;
+    const { case_number, type, judge_name, summary, hearing_date, custom_message } = req.body;
+    const skip_notification = req.body.skip_notification === 'true' || req.body.skip_notification === true;
     let parties = req.body.parties || [];
     let documents = req.body.documents || [];
 
@@ -167,8 +168,11 @@ router.post('/', upload.any(), (req, res) => {
           }
 
           for (const party of partiesToNotify) {
-            const phone = party.phone;
-            const waPhone = phone.startsWith('977') ? phone : `977${phone}`;
+            // Normalize to E.164 without '+': always 977 + 10-digit local number
+            let rawPhone = String(party.phone).trim().replace(/[\s\-().]/g, '');
+            if (rawPhone.startsWith('+977')) rawPhone = rawPhone.slice(1);   // +977... → 977...
+            else if (!rawPhone.startsWith('977')) rawPhone = `977${rawPhone}`; // bare local → 977local
+            const waPhone = rawPhone; // e.g. "9779841234567"
             const chatId = `${waPhone}@c.us`;
 
             const waMessage = custom_message || `🏛️ *Nyaya Sathi — Court Notice*\n\nDear ${party.name},\n\nYour case *${case_number}* has been registered successfully.\n\n📅 *Initial Hearing Date:* ${hearing_date || new Date().toISOString().split('T')[0]}\n\nPlease ensure your presence on the scheduled date.\n\n— District Court Registry`;

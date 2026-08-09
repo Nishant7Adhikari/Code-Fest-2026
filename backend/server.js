@@ -26,6 +26,11 @@ app.use('/api/cases', casesRouter);
 app.use('/api/cases', aiRouter);
 app.use('/api', hearingsRouter);
 
+// Handle Chrome DevTools probe to prevent console 404 noise
+app.get('/.well-known/appspecific/com.chrome.devtools.json', (req, res) => {
+  res.status(204).end();
+});
+
 // Health check endpoint
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', service: 'Nyaya Sathi API', timestamp: new Date() });

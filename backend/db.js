@@ -114,6 +114,10 @@ try {
   // Column already exists, ignore
 }
 
+try {
+  db.exec('ALTER TABLE cases ADD COLUMN is_archived INTEGER DEFAULT 0;');
+} catch (e) {}
+
 // Auto-seeding routine if cases table is empty
 const countStmt = db.prepare('SELECT COUNT(*) as count FROM cases');
 const { count } = countStmt.get();

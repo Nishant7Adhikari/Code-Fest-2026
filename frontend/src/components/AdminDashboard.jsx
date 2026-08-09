@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
+import toast from 'react-hot-toast';
 import {
   Plus,
   Search,
@@ -20,13 +21,16 @@ import {
   Edit2,
   History,
   User,
-  Ban
+  Ban,
+  Upload
 } from 'lucide-react';
 import PdfUploader from './PdfUploader';
 import RescheduleModal from './RescheduleModal';
 import MessageConfirmationModal from './MessageConfirmationModal';
 import RejectCaseModal from './RejectCaseModal';
 import DocumentDropzone from './DocumentDropzone';
+import DashboardAnalytics from './DashboardAnalytics';
+import { useLanguage } from '../context/LanguageContext';
 
 // Mock fallback data for demo resilience
 const MOCK_CASES = [
@@ -78,9 +82,11 @@ const MOCK_CASES = [
 ];
 
 export default function AdminDashboard() {
+  const { t } = useLanguage();
   const [cases, setCases] = useState([]);
   const [search, setSearch] = useState('');
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [wizardStep, setWizardStep] = useState(1);
   const [selectedCaseForReschedule, setSelectedCaseForReschedule] = useState(null);
   const [selectedCaseForView, setSelectedCaseForView] = useState(null);
   const [caseViewData, setCaseViewData] = useState(null);
@@ -174,6 +180,8 @@ export default function AdminDashboard() {
         ? data.required_documents.join(', ')
         : prev.documents
     }));
+    // Auto-advance to Step 2 (Case Details) so the user can review the filled data
+    setWizardStep(2);
   };
 
   // Step 1: Validate and show message confirmation modal
@@ -195,23 +203,39 @@ export default function AdminDashboard() {
       return;
     }
 
-    // 2. Validate party phone numbers (10 digits starting with 9)
-    const phoneRegex = /^9\d{9}$/;
+
+    // 2. Validate & normalize party phone numbers
+    // Accepts: 9841234567 | 9741234567 | 977984... | +977984... | 01xxxxxxx (landlines stripped)
+    const normalizeNepalPhone = (raw) => {
+      let p = raw.trim().replace(/[\s\-().]/g, ''); // strip whitespace, dashes, parens
+      if (p.startsWith('+977')) p = p.slice(4);      // +977... → strip prefix
+      else if (p.startsWith('977') && p.length > 10) p = p.slice(3); // 977xxxx → strip country code
+      return p; // Should now be a 9/10-digit local number
+    };
+
+    const nepalMobileRegex = /^9[6-9]\d{8}$/; // 10 digits: 96/97/98/99xxxxxxxx
+    const nepalAltRegex    = /^9[0-5]\d{8}$/; // 10 digits: 90-95xxxxxxxx (NTC landline mobile)
+    const isValidNepalPhone = (p) => nepalMobileRegex.test(p) || nepalAltRegex.test(p);
+
+    const normalizedParties = [];
     for (let i = 0; i < formData.parties.length; i++) {
       const party = formData.parties[i];
       if (party.phone && party.phone.trim()) {
-        const cleanPhone = party.phone.trim();
-        if (!phoneRegex.test(cleanPhone)) {
+        const normalized = normalizeNepalPhone(party.phone);
+        if (!isValidNepalPhone(normalized)) {
           setSubmitError(
-            `Invalid phone number "${cleanPhone}" for ${party.name || 'Party ' + (i + 1)}. Phone number must be 10 digits starting with 9 (e.g., 9841234567).`
+            `Invalid phone "${party.phone}" for ${party.name || 'Party ' + (i + 1)}. ` +
+            `Accepted formats: 9841234567 · +9779841234567 · 9779841234567`
           );
           return;
         }
+        normalizedParties.push({ ...party, phone: normalized });
+      } else {
+        normalizedParties.push(party);
       }
     }
 
-    setSubmitting(true);
-
+    // Don't set submitting=true here — wait until the user confirms in the WhatsApp modal
     const docList = formData.documents
       ? formData.documents.split(',').map(d => d.trim()).filter(Boolean)
       : [];
@@ -225,7 +249,7 @@ export default function AdminDashboard() {
       judge_name: formData.judge_name || null,
       summary: formData.summary || null,
       hearing_date: hDate,
-      parties: formData.parties,
+      parties: normalizedParties,
       documents: docList
     };
 
@@ -316,19 +340,29 @@ export default function AdminDashboard() {
 
   // View full case details
   const handleViewCase = async (caseItem) => {
+    if (!caseItem) return;
     setSelectedCaseForView(caseItem);
-    try {
-      const res = await axios.get(`/api/cases/${caseItem.case_id}`);
-      setCaseViewData(res.data);
-    } catch {
-      // Build view from what we have
-      setCaseViewData({
-        case: caseItem,
-        parties: caseItem.parties || [],
-        hearings: [],
-        documents: [],
-        notifications: []
-      });
+    
+    // Set immediate state from available caseItem data so drawer opens instantly
+    setCaseViewData({
+      case: caseItem,
+      parties: caseItem.parties || [],
+      hearings: caseItem.hearings || [],
+      documents: caseItem.documents || [],
+      notifications: caseItem.notifications || [],
+      audit_logs: caseItem.audit_logs || []
+    });
+
+    const caseIdentifier = caseItem.case_id || caseItem.case_number;
+    if (caseIdentifier) {
+      try {
+        const res = await axios.get(`/api/cases/${caseIdentifier}`);
+        if (res.data) {
+          setCaseViewData(res.data);
+        }
+      } catch (err) {
+        console.warn('Could not fetch full case detail from backend, using preloaded data:', err);
+      }
     }
   };
 
@@ -358,6 +392,8 @@ export default function AdminDashboard() {
 
   return (
     <div className="space-y-6">
+      <DashboardAnalytics cases={cases} />
+      
       {/* Metrics Header Bar */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <MetricCard
@@ -388,15 +424,15 @@ export default function AdminDashboard() {
       </div>
 
       {/* Search & Actions Bar */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm flex flex-col sm:flex-row gap-3">
+      <div className="bg-white dark:bg-legal-800 border border-legal-200 dark:border-legal-700 rounded-2xl p-4 shadow-sm flex flex-col sm:flex-row gap-3">
         <div className="relative flex-1">
-          <Search className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
+          <Search className="absolute left-3.5 top-3 w-4 h-4 text-legal-400" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search by case number, party name, or phone..."
-            className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 focus:border-transparent transition"
+            className="w-full pl-10 pr-4 py-2.5 bg-legal-50 dark:bg-legal-900 border border-legal-200 dark:border-legal-700 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-gold-500 focus:border-transparent transition"
           />
         </div>
         <button
@@ -404,48 +440,55 @@ export default function AdminDashboard() {
             setFormData(prev => ({ ...prev, case_number: generateCaseNumber() }));
             setShowCreateModal(true);
           }}
-          className="px-5 py-2.5 bg-amber-600 hover:bg-amber-500 text-white font-bold rounded-xl text-sm transition flex items-center gap-2 shadow-md shadow-amber-600/20 shrink-0"
+          className="px-5 py-2.5 bg-gold-600 hover:bg-gold-500 text-white font-bold rounded-xl text-sm transition flex items-center gap-2 shadow-md shadow-gold-600/20 shrink-0"
         >
           <Plus className="w-4 h-4" />
-          Register New Case
+          {t('register_new_case')}
         </button>
       </div>
 
       {/* Case List Table */}
-      <div className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
+      <div className="bg-white dark:bg-legal-800 border border-legal-200 dark:border-legal-700 rounded-2xl shadow-sm overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr className="bg-slate-50 border-b border-slate-200">
-                <th className="text-left px-4 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">Case Number</th>
-                <th className="text-left px-4 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">Type</th>
-                <th className="text-left px-4 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider hidden md:table-cell">Judge</th>
-                <th className="text-left px-4 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">Next Hearing</th>
-                <th className="text-left px-4 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">Docs</th>
-                <th className="text-left px-4 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">Status</th>
-                <th className="text-right px-4 py-3 font-bold text-slate-600 text-xs uppercase tracking-wider">Actions</th>
+              <tr className="bg-legal-50 dark:bg-legal-900 border-b border-legal-200 dark:border-legal-700">
+                <th className="text-left px-4 py-3 font-bold text-legal-600 dark:text-legal-300 text-xs uppercase tracking-wider">Case Number</th>
+                <th className="text-left px-4 py-3 font-bold text-legal-600 dark:text-legal-300 text-xs uppercase tracking-wider">Type</th>
+                <th className="text-left px-4 py-3 font-bold text-legal-600 dark:text-legal-300 text-xs uppercase tracking-wider hidden md:table-cell">Judge</th>
+                <th className="text-left px-4 py-3 font-bold text-legal-600 dark:text-legal-300 text-xs uppercase tracking-wider">Next Hearing</th>
+                <th className="text-left px-4 py-3 font-bold text-legal-600 dark:text-legal-300 text-xs uppercase tracking-wider">Docs</th>
+                <th className="text-left px-4 py-3 font-bold text-legal-600 dark:text-legal-300 text-xs uppercase tracking-wider">Status</th>
+                <th className="text-right px-4 py-3 font-bold text-legal-600 dark:text-legal-300 text-xs uppercase tracking-wider">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-legal-100">
               {loadingCases ? (
-                <tr>
-                  <td colSpan={7} className="px-4 py-12 text-center">
-                    <Loader2 className="w-6 h-6 animate-spin text-amber-600 mx-auto" />
-                    <p className="text-slate-500 text-xs mt-2">Loading cases...</p>
-                  </td>
-                </tr>
+                <>
+                  {[...Array(5)].map((_, idx) => (
+                    <tr key={idx} className="animate-pulse">
+                      <td className="px-4 py-4"><div className="h-4 bg-legal-200 dark:bg-legal-700 rounded w-24"></div></td>
+                      <td className="px-4 py-4"><div className="h-4 bg-legal-200 dark:bg-legal-700 rounded w-16"></div></td>
+                      <td className="px-4 py-4 hidden md:table-cell"><div className="h-4 bg-legal-200 dark:bg-legal-700 rounded w-32"></div></td>
+                      <td className="px-4 py-4"><div className="h-4 bg-legal-200 dark:bg-legal-700 rounded w-20"></div></td>
+                      <td className="px-4 py-4"><div className="h-4 bg-legal-200 dark:bg-legal-700 rounded w-16"></div></td>
+                      <td className="px-4 py-4"><div className="h-4 bg-legal-200 dark:bg-legal-700 rounded w-16"></div></td>
+                      <td className="px-4 py-4 text-right"><div className="h-6 bg-legal-200 dark:bg-legal-700 rounded w-32 ml-auto"></div></td>
+                    </tr>
+                  ))}
+                </>
               ) : cases.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-4 py-12 text-center">
-                    <Scale className="w-8 h-8 text-slate-300 mx-auto" />
-                    <p className="text-slate-500 text-sm mt-2">No cases found</p>
+                    <Scale className="w-8 h-8 text-legal-300 mx-auto" />
+                    <p className="text-legal-500 dark:text-legal-400 text-sm mt-2">No cases found</p>
                   </td>
                 </tr>
               ) : (
                 cases.map((c) => (
-                  <tr key={c.case_id} className="hover:bg-slate-50/50 transition">
+                  <tr key={c.case_id} className="hover:bg-legal-50/50 transition">
                     <td className="px-4 py-3">
-                      <span className="font-bold text-slate-900">{c.case_number}</span>
+                      <span className="font-bold text-legal-900 dark:text-white">{c.case_number}</span>
                     </td>
                     <td className="px-4 py-3">
                       <span
@@ -458,20 +501,20 @@ export default function AdminDashboard() {
                         {c.type}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-slate-600 hidden md:table-cell">
+                    <td className="px-4 py-3 text-legal-600 dark:text-legal-300 hidden md:table-cell">
                       {c.judge_name || '—'}
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2">
-                        <span className="text-slate-900 font-medium">{c.next_hearing || '—'}</span>
+                        <span className="text-legal-900 dark:text-white font-medium">{c.next_hearing || '—'}</span>
                         {c.hearing_status && (
                           <span
                             className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${
                               c.hearing_status === 'rescheduled'
-                                ? 'bg-amber-100 text-amber-700'
+                                ? 'bg-gold-100 text-gold-700'
                                 : c.hearing_status === 'scheduled'
                                 ? 'bg-emerald-100 text-emerald-700'
-                                : 'bg-slate-100 text-slate-600'
+                                : 'bg-legal-100 text-legal-600 dark:text-legal-300'
                             }`}
                           >
                             {c.hearing_status}
@@ -505,7 +548,7 @@ export default function AdminDashboard() {
                       <div className="flex items-center justify-end gap-1.5">
                         <button
                           onClick={() => handleViewCase(c)}
-                          className="px-2.5 py-1.5 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition flex items-center gap-1"
+                          className="px-2.5 py-1.5 text-xs font-semibold bg-legal-100 hover:bg-legal-200 text-legal-700 dark:text-legal-200 rounded-lg transition flex items-center gap-1"
                         >
                           <Eye className="w-3.5 h-3.5" /> View
                         </button>
@@ -533,7 +576,7 @@ export default function AdminDashboard() {
                           <>
                             <button
                               onClick={() => setSelectedCaseForReschedule(c)}
-                              className="px-2.5 py-1.5 text-xs font-semibold bg-amber-100 hover:bg-amber-200 text-amber-700 rounded-lg transition flex items-center gap-1"
+                              className="px-2.5 py-1.5 text-xs font-semibold bg-gold-100 hover:bg-gold-200 text-gold-700 rounded-lg transition flex items-center gap-1"
                             >
                               <RefreshCw className="w-3.5 h-3.5" /> Reschedule
                             </button>
@@ -566,15 +609,15 @@ export default function AdminDashboard() {
       {/* Edit Case Modal */}
       {showEditModal && selectedCaseForEdit && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm px-4">
-          <div className="bg-white rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
-            <div className="bg-slate-900 px-5 py-4 flex items-center justify-between">
+          <div className="bg-white dark:bg-legal-800 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+            <div className="bg-legal-900 px-5 py-4 flex items-center justify-between">
               <h3 className="font-bold text-white flex items-center gap-2">
                 <Edit2 className="w-5 h-5 text-blue-400" />
                 Edit Case {selectedCaseForEdit.case_number}
               </h3>
               <button
                 onClick={() => setShowEditModal(false)}
-                className="text-slate-400 hover:text-white transition"
+                className="text-legal-400 hover:text-white transition"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -582,22 +625,22 @@ export default function AdminDashboard() {
             
             <form onSubmit={handleEditCaseSubmit} className="p-5 space-y-4">
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Judge Name</label>
+                <label className="block text-xs font-bold text-legal-700 dark:text-legal-200 mb-1">Judge Name</label>
                 <input
                   type="text"
                   value={editFormData.judge_name}
                   onChange={(e) => setEditFormData({ ...editFormData, judge_name: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 transition"
+                  className="w-full px-3 py-2 bg-legal-50 dark:bg-legal-900 border border-legal-200 dark:border-legal-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 transition"
                   placeholder="Judge Name"
                 />
               </div>
               
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Status</label>
+                <label className="block text-xs font-bold text-legal-700 dark:text-legal-200 mb-1">Status</label>
                 <select
                   value={editFormData.status}
                   onChange={(e) => setEditFormData({ ...editFormData, status: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 transition"
+                  className="w-full px-3 py-2 bg-legal-50 dark:bg-legal-900 border border-legal-200 dark:border-legal-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 transition"
                 >
                   <option value="registered">Registered</option>
                   <option value="active">Active</option>
@@ -607,12 +650,12 @@ export default function AdminDashboard() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Summary</label>
+                <label className="block text-xs font-bold text-legal-700 dark:text-legal-200 mb-1">Summary</label>
                 <textarea
                   value={editFormData.summary}
                   onChange={(e) => setEditFormData({ ...editFormData, summary: e.target.value })}
                   rows={4}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 transition resize-none"
+                  className="w-full px-3 py-2 bg-legal-50 dark:bg-legal-900 border border-legal-200 dark:border-legal-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 transition resize-none"
                   placeholder="Case summary..."
                 />
               </div>
@@ -621,7 +664,7 @@ export default function AdminDashboard() {
                 <button
                   type="button"
                   onClick={() => setShowEditModal(false)}
-                  className="flex-1 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-sm transition"
+                  className="flex-1 py-2.5 bg-legal-100 hover:bg-legal-200 text-legal-700 dark:text-legal-200 font-bold rounded-xl text-sm transition"
                 >
                   Cancel
                 </button>
@@ -652,7 +695,7 @@ export default function AdminDashboard() {
       {showMsgConfirmModal && pendingCasePayload && (
         <MessageConfirmationModal
           isOpen={showMsgConfirmModal}
-          onClose={() => setShowMsgConfirmModal(false)}
+          onClose={() => { setShowMsgConfirmModal(false); setSubmitting(false); }}
           title="Confirm Case Filing Notification"
           subtitle={`Review WhatsApp notice for Case #${pendingCasePayload.case_number}`}
           recipients={pendingCasePayload.parties || []}
@@ -679,16 +722,16 @@ export default function AdminDashboard() {
           className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-sm"
           onClick={(e) => e.target === e.currentTarget && setShowCreateModal(false)}
         >
-          <div className="bg-white w-full max-w-2xl h-full overflow-y-auto shadow-2xl animate-in">
+          <div className="bg-white dark:bg-legal-800 w-full max-w-2xl h-full overflow-y-auto shadow-2xl animate-in">
             {/* Modal Header */}
-            <div className="sticky top-0 z-10 bg-gradient-to-r from-slate-900 to-slate-800 text-white px-6 py-4 flex items-center justify-between">
+            <div className="sticky top-0 z-10 bg-gradient-to-r from-legal-900 to-legal-800 text-white px-6 py-4 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Plus className="w-5 h-5 text-amber-400" />
+                <Plus className="w-5 h-5 text-gold-400" />
                 <h3 className="font-bold text-base">Register New Court Case</h3>
               </div>
               <button
                 onClick={() => setShowCreateModal(false)}
-                className="text-slate-400 hover:text-white transition p-1 rounded-lg hover:bg-slate-700"
+                className="text-legal-400 hover:text-white transition p-1 rounded-lg hover:bg-legal-700"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -713,28 +756,42 @@ export default function AdminDashboard() {
             )}
 
             <div className="p-6 space-y-6">
-              {/* AI PDF Uploader Section */}
-              <div>
-                <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-3 flex items-center gap-1.5">
-                  <ShieldCheck className="w-4 h-4 text-amber-600" />
-                  Step 1: AI Document Extraction (Optional)
-                </h4>
-                <PdfUploader onExtracted={handlePdfExtracted} />
+              {/* Wizard Progress Header */}
+              <div className="px-4">
+                <div className="flex items-center justify-between mb-8 relative">
+                  <div className="absolute left-0 top-1/2 -translate-y-1/2 w-full h-1 bg-legal-200 dark:bg-legal-700 -z-10 rounded-full"></div>
+                  <div className="absolute left-0 top-1/2 -translate-y-1/2 h-1 bg-gold-500 transition-all duration-500 -z-10 rounded-full" style={{ width: `${((wizardStep - 1) / 3) * 100}%` }}></div>
+                  {[1, 2, 3, 4].map(step => (
+                    <div key={step} className={`w-10 h-10 rounded-full flex items-center justify-center text-sm font-bold transition-all duration-500 shadow-sm ${wizardStep >= step ? 'bg-gradient-to-r from-gold-500 to-gold-400 text-white shadow-gold-500/40 ring-4 ring-white dark:ring-legal-800' : 'bg-white dark:bg-legal-900 text-legal-400 border-2 border-legal-200 dark:border-legal-700'}`}>
+                      {step}
+                    </div>
+                  ))}
+                </div>
               </div>
-
-              <hr className="border-slate-200" />
 
               {/* Registration Form */}
               <form onSubmit={handleSubmitCase} className="space-y-5">
-                <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
-                  <Briefcase className="w-4 h-4 text-amber-600" />
-                  Step 2: Case Registration Details
-                </h4>
+                {wizardStep === 1 && (
+                  <div className="animate-in fade-in slide-in-from-right-4 duration-300 space-y-4">
+                    <h4 className="text-sm font-bold text-legal-700 dark:text-legal-200 uppercase tracking-wider mb-3 flex items-center gap-1.5">
+                      <ShieldCheck className="w-5 h-5 text-gold-500" />
+                      Step 1: AI Document Extraction (Optional)
+                    </h4>
+                    <PdfUploader onExtracted={handlePdfExtracted} />
+                  </div>
+                )}
+
+                {wizardStep === 2 && (
+                  <div className="animate-in fade-in slide-in-from-right-4 duration-300 space-y-5">
+                    <h4 className="text-sm font-bold text-legal-700 dark:text-legal-200 uppercase tracking-wider flex items-center gap-1.5 mb-4">
+                      <Briefcase className="w-5 h-5 text-gold-500" />
+                      Step 2: Case Registration Details
+                    </h4>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   {/* Case Number */}
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                    <label className="block text-xs font-bold text-legal-700 dark:text-legal-200 mb-1">
                       Case Number
                     </label>
                     <input
@@ -742,19 +799,19 @@ export default function AdminDashboard() {
                       value={formData.case_number}
                       onChange={(e) => setFormData(p => ({ ...p, case_number: e.target.value }))}
                       placeholder="Auto-generated"
-                      className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 transition"
+                      className="w-full px-3 py-2.5 bg-white dark:bg-legal-800 border border-legal-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-gold-500 transition"
                     />
                   </div>
 
                   {/* Case Type */}
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                    <label className="block text-xs font-bold text-legal-700 dark:text-legal-200 mb-1">
                       Case Type <span className="text-red-500">*</span>
                     </label>
                     <select
                       value={formData.type}
                       onChange={(e) => setFormData(p => ({ ...p, type: e.target.value }))}
-                      className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 transition"
+                      className="w-full px-3 py-2.5 bg-white dark:bg-legal-800 border border-legal-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-gold-500 transition"
                     >
                       <option value="civil">Civil</option>
                       <option value="criminal">Criminal</option>
@@ -763,7 +820,7 @@ export default function AdminDashboard() {
 
                   {/* Judge Name */}
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                    <label className="block text-xs font-bold text-legal-700 dark:text-legal-200 mb-1">
                       Judge Name <span className="text-red-500">*</span>
                     </label>
                     <input
@@ -772,13 +829,13 @@ export default function AdminDashboard() {
                       onChange={(e) => setFormData(p => ({ ...p, judge_name: e.target.value }))}
                       placeholder="e.g. Hon. R. Sharma"
                       required
-                      className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 transition"
+                      className="w-full px-3 py-2.5 bg-white dark:bg-legal-800 border border-legal-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-gold-500 transition"
                     />
                   </div>
 
                   {/* Hearing Date */}
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                    <label className="block text-xs font-bold text-legal-700 dark:text-legal-200 mb-1">
                       Initial Hearing Date <span className="text-red-500">*</span>
                     </label>
                     <input
@@ -786,14 +843,14 @@ export default function AdminDashboard() {
                       value={formData.hearing_date}
                       onChange={(e) => setFormData(p => ({ ...p, hearing_date: e.target.value }))}
                       required
-                      className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 transition"
+                      className="w-full px-3 py-2.5 bg-white dark:bg-legal-800 border border-legal-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-gold-500 transition"
                     />
                   </div>
                 </div>
 
                 {/* Summary */}
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                  <label className="block text-xs font-bold text-legal-700 dark:text-legal-200 mb-1">
                     Case Summary
                   </label>
                   <textarea
@@ -801,14 +858,14 @@ export default function AdminDashboard() {
                     onChange={(e) => setFormData(p => ({ ...p, summary: e.target.value }))}
                     rows={3}
                     placeholder="Brief description of the case..."
-                    className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 transition resize-none"
+                    className="w-full px-3 py-2.5 bg-white dark:bg-legal-800 border border-legal-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-gold-500 transition resize-none"
                   />
                 </div>
 
                 {/* Dynamic Parties Section */}
-                <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-4">
+                <div className="bg-legal-50 dark:bg-legal-900 border border-legal-200 dark:border-legal-700 rounded-xl p-4 space-y-4">
                   <div className="flex items-center justify-between">
-                    <h5 className="text-xs font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
+                    <h5 className="text-xs font-bold text-legal-500 dark:text-legal-400 uppercase tracking-wider flex items-center gap-1.5">
                       <User className="w-4 h-4" /> Parties Involved
                     </h5>
                     <button
@@ -821,24 +878,24 @@ export default function AdminDashboard() {
                   </div>
 
                   {formData.parties.length === 0 ? (
-                    <div className="text-center p-6 border-2 border-dashed border-slate-300 rounded-xl bg-white text-slate-500 text-sm">
+                    <div className="text-center p-6 border-2 border-dashed border-legal-300 rounded-xl bg-white dark:bg-legal-800 text-legal-500 dark:text-legal-400 text-sm">
                       No parties added yet. Click "Add Party" or use AI Extraction.
                     </div>
                   ) : (
                     <div className="space-y-3">
                       {formData.parties.map((party, index) => (
-                        <div key={index} className="bg-white border border-slate-200 rounded-lg p-3 relative shadow-sm">
+                        <div key={index} className="bg-white dark:bg-legal-800 border border-legal-200 dark:border-legal-700 rounded-lg p-3 relative shadow-sm">
                           <button
                             type="button"
                             onClick={() => setFormData(p => ({ ...p, parties: p.parties.filter((_, i) => i !== index) }))}
-                            className="absolute top-2 right-2 p-1 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded transition"
+                            className="absolute top-2 right-2 p-1 text-legal-400 hover:text-red-500 hover:bg-red-50 rounded transition"
                           >
                             <X className="w-4 h-4" />
                           </button>
                           
                           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-2">
                             <div>
-                              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Role</label>
+                              <label className="block text-[10px] font-bold text-legal-500 dark:text-legal-400 uppercase mb-1">Role</label>
                               <select
                                 value={party.role}
                                 onChange={(e) => {
@@ -846,7 +903,7 @@ export default function AdminDashboard() {
                                   newParties[index].role = e.target.value;
                                   setFormData(p => ({ ...p, parties: newParties }));
                                 }}
-                                className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded text-sm focus:outline-none focus:ring-2 focus:ring-amber-400 transition"
+                                className="w-full px-2.5 py-2 bg-legal-50 dark:bg-legal-900 border border-legal-200 dark:border-legal-700 rounded text-sm focus:outline-none focus:ring-2 focus:ring-gold-400 transition"
                               >
                                 <option value="plaintiff">Plaintiff (Vadi)</option>
                                 <option value="defendant">Defendant (Prativadi)</option>
@@ -855,7 +912,7 @@ export default function AdminDashboard() {
                               </select>
                             </div>
                             <div>
-                              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Full Name</label>
+                              <label className="block text-[10px] font-bold text-legal-500 dark:text-legal-400 uppercase mb-1">Full Name</label>
                               <input
                                 type="text"
                                 value={party.name}
@@ -865,11 +922,11 @@ export default function AdminDashboard() {
                                   setFormData(p => ({ ...p, parties: newParties }));
                                 }}
                                 placeholder="Name"
-                                className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded text-sm focus:outline-none focus:ring-2 focus:ring-amber-400 transition"
+                                className="w-full px-2.5 py-2 bg-legal-50 dark:bg-legal-900 border border-legal-200 dark:border-legal-700 rounded text-sm focus:outline-none focus:ring-2 focus:ring-gold-400 transition"
                               />
                             </div>
                             <div>
-                              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Phone Number</label>
+                              <label className="block text-[10px] font-bold text-legal-500 dark:text-legal-400 uppercase mb-1">Phone Number</label>
                               <input
                                 type="text"
                                 value={party.phone || ''}
@@ -879,11 +936,11 @@ export default function AdminDashboard() {
                                   setFormData(p => ({ ...p, parties: newParties }));
                                 }}
                                 placeholder="Phone (Optional)"
-                                className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded text-sm focus:outline-none focus:ring-2 focus:ring-amber-400 transition"
+                                className="w-full px-2.5 py-2 bg-legal-50 dark:bg-legal-900 border border-legal-200 dark:border-legal-700 rounded text-sm focus:outline-none focus:ring-2 focus:ring-gold-400 transition"
                               />
                             </div>
                             <div>
-                              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Email</label>
+                              <label className="block text-[10px] font-bold text-legal-500 dark:text-legal-400 uppercase mb-1">Email</label>
                               <input
                                 type="email"
                                 value={party.email || ''}
@@ -893,7 +950,7 @@ export default function AdminDashboard() {
                                   setFormData(p => ({ ...p, parties: newParties }));
                                 }}
                                 placeholder="Email (Optional)"
-                                className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded text-sm focus:outline-none focus:ring-2 focus:ring-amber-400 transition"
+                                className="w-full px-2.5 py-2 bg-legal-50 dark:bg-legal-900 border border-legal-200 dark:border-legal-700 rounded text-sm focus:outline-none focus:ring-2 focus:ring-gold-400 transition"
                               />
                             </div>
                           </div>
@@ -903,10 +960,14 @@ export default function AdminDashboard() {
                   )}
                 </div>
 
-                {/* Required Documents List & Dynamic Dropzones */}
-                <div className="space-y-4">
+                  </div>
+                )}
+
+                {/* Step 3: Required Documents List & Dynamic Dropzones */}
+                {wizardStep === 3 && (
+                  <div className="animate-in fade-in slide-in-from-right-4 duration-300 space-y-4">
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                    <label className="block text-xs font-bold text-legal-700 dark:text-legal-200 mb-1">
                       Required Documents (comma-separated list)
                     </label>
                     <input
@@ -914,15 +975,15 @@ export default function AdminDashboard() {
                       value={formData.documents}
                       onChange={(e) => setFormData(p => ({ ...p, documents: e.target.value }))}
                       placeholder="e.g. Citizenship Certificate Copy, Land Ownership Certificate (Lalpurja), Court Fee Receipt"
-                      className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 transition"
+                      className="w-full px-3 py-2.5 bg-white dark:bg-legal-800 border border-legal-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-gold-500 transition"
                     />
                   </div>
 
                   {/* Render Dynamic File Dropzones per Document Requirement */}
                   {formData.documents && (
                     <div className="space-y-3 pt-2">
-                      <h5 className="text-xs font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
-                        <Upload className="w-4 h-4 text-amber-600" />
+                      <h5 className="text-xs font-bold text-legal-500 dark:text-legal-400 uppercase tracking-wider flex items-center gap-1.5">
+                        <Upload className="w-4 h-4 text-gold-600" />
                         Step 3: Document Upload Dropzones
                       </h5>
                       {formData.documents
@@ -951,26 +1012,67 @@ export default function AdminDashboard() {
                         ))}
                     </div>
                   )}
-                </div>
+                  </div>
+                )}
 
-                {/* Submit Button */}
-                <button
-                  type="submit"
-                  disabled={submitting || !formData.type}
-                  className="w-full py-3 bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 hover:to-amber-400 text-white font-bold rounded-xl text-sm transition-all flex items-center justify-center gap-2 shadow-lg shadow-amber-600/20 disabled:opacity-50"
-                >
-                  {submitting ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      Registering Case...
-                    </>
+                {wizardStep === 4 && (
+                  <div className="animate-in fade-in slide-in-from-right-4 duration-300 space-y-5">
+                    <h4 className="text-sm font-bold text-legal-700 dark:text-legal-200 uppercase tracking-wider flex items-center gap-1.5 mb-4">
+                      <CheckCircle2 className="w-5 h-5 text-gold-500" />
+                      Step 4: Final Review
+                    </h4>
+                    <div className="bg-legal-50 dark:bg-legal-900 rounded-xl p-6 border border-legal-200 dark:border-legal-700">
+                      <p className="text-sm text-legal-600 dark:text-legal-300 mb-4">
+                        Please confirm all details are correct. A WhatsApp notification will be drafted for the registered parties.
+                      </p>
+                      <div className="space-y-2 text-sm text-legal-700 dark:text-legal-200">
+                        <p><strong className="text-legal-900 dark:text-white">Case Type:</strong> {formData.type}</p>
+                        <p><strong className="text-legal-900 dark:text-white">Judge:</strong> {formData.judge_name}</p>
+                        <p><strong className="text-legal-900 dark:text-white">Hearing Date:</strong> {formData.hearing_date}</p>
+                        <p><strong className="text-legal-900 dark:text-white">Total Parties:</strong> {formData.parties.length}</p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="sticky bottom-0 bg-white dark:bg-legal-800 p-4 border-t border-legal-200 dark:border-legal-700 mt-8 z-10 flex items-center justify-between shadow-[0_-4px_10px_-2px_rgba(0,0,0,0.1)] -mx-6 -mb-6 px-6">
+                  <button
+                    type="button"
+                    onClick={() => setWizardStep(p => Math.max(1, p - 1))}
+                    disabled={wizardStep === 1}
+                    className="px-5 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 transition-all disabled:opacity-0 bg-legal-100 hover:bg-legal-200 dark:bg-legal-700 dark:hover:bg-legal-600 text-legal-700 dark:text-legal-200"
+                  >
+                    Back
+                  </button>
+                  
+                  {wizardStep < 4 ? (
+                    <button
+                      type="button"
+                      onClick={() => setWizardStep(p => Math.min(4, p + 1))}
+                      className="px-5 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 transition-all bg-gold-500 hover:bg-gold-600 text-white shadow-md shadow-gold-500/20"
+                    >
+                      Next Step
+                    </button>
                   ) : (
-                    <>
-                      <ShieldCheck className="w-4 h-4" />
-                      Confirm & Register Case
-                    </>
+                    <button
+                      type="submit"
+                      disabled={submitting || !formData.type}
+                      className="px-6 py-2.5 bg-gradient-to-r from-gold-600 to-gold-500 hover:from-gold-500 hover:to-gold-400 text-white font-bold rounded-xl text-sm transition-all flex items-center justify-center gap-2 shadow-lg shadow-gold-600/20 disabled:opacity-50"
+                    >
+                      {submitting ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          Registering Case...
+                        </>
+                      ) : (
+                        <>
+                          <ShieldCheck className="w-4 h-4" />
+                          Confirm & Register
+                        </>
+                      )}
+                    </button>
                   )}
-                </button>
+                </div>
               </form>
             </div>
           </div>
@@ -987,18 +1089,18 @@ function MetricCard({ icon, label, value, color, alert }) {
     blue: 'from-blue-500 to-blue-600 text-blue-50',
     emerald: 'from-emerald-500 to-emerald-600 text-emerald-50',
     red: 'from-red-500 to-red-600 text-red-50',
-    amber: 'from-amber-500 to-amber-600 text-amber-50'
+    amber: 'from-gold-500 to-gold-600 text-gold-50'
   };
 
   const bgMap = {
     blue: 'bg-blue-500/10 text-blue-600',
     emerald: 'bg-emerald-500/10 text-emerald-600',
     red: 'bg-red-500/10 text-red-600',
-    amber: 'bg-amber-500/10 text-amber-600'
+    amber: 'bg-gold-500/10 text-gold-600'
   };
 
   return (
-    <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm hover:shadow-md transition">
+    <div className="bg-white dark:bg-legal-800 border border-legal-200 dark:border-legal-700 rounded-2xl p-4 shadow-sm hover:shadow-md transition">
       <div className="flex items-center justify-between mb-3">
         <div className={`p-2 rounded-xl ${bgMap[color]}`}>
           {icon}
@@ -1009,8 +1111,8 @@ function MetricCard({ icon, label, value, color, alert }) {
           </span>
         )}
       </div>
-      <p className="text-3xl font-black text-slate-900">{value}</p>
-      <p className="text-xs font-medium text-slate-500 mt-0.5">{label}</p>
+      <p className="text-3xl font-black text-legal-900 dark:text-white">{value}</p>
+      <p className="text-xs font-medium text-legal-500 dark:text-legal-400 mt-0.5">{label}</p>
     </div>
   );
 }
@@ -1023,19 +1125,19 @@ function CaseDetailDrawer({ data, onClose }) {
       className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-sm"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="bg-white w-full max-w-xl h-full overflow-y-auto shadow-2xl">
+      <div className="bg-white dark:bg-legal-800 w-full max-w-xl h-full overflow-y-auto shadow-2xl">
         {/* Header */}
-        <div className="sticky top-0 z-10 bg-gradient-to-r from-slate-900 to-slate-800 text-white px-6 py-4 flex items-center justify-between">
+        <div className="sticky top-0 z-10 bg-gradient-to-r from-legal-900 to-legal-800 text-white px-6 py-4 flex items-center justify-between">
           <div>
             <h3 className="font-bold text-base flex items-center gap-2">
-              <Eye className="w-5 h-5 text-amber-400" />
+              <Eye className="w-5 h-5 text-gold-400" />
               Case #{caseInfo.case_number || caseInfo.case_id}
             </h3>
-            <p className="text-xs text-slate-400 mt-0.5">Full case details & history</p>
+            <p className="text-xs text-legal-400 mt-0.5">Full case details & history</p>
           </div>
           <button
             onClick={onClose}
-            className="text-slate-400 hover:text-white transition p-1 rounded-lg hover:bg-slate-700"
+            className="text-legal-400 hover:text-white transition p-1 rounded-lg hover:bg-legal-700"
           >
             <X className="w-5 h-5" />
           </button>
@@ -1043,7 +1145,7 @@ function CaseDetailDrawer({ data, onClose }) {
 
         <div className="p-6 space-y-5">
           {/* Case Summary */}
-          <div className="bg-slate-50 border border-slate-200 rounded-xl p-4">
+          <div className="bg-legal-50 dark:bg-legal-900 border border-legal-200 dark:border-legal-700 rounded-xl p-4">
             <div className="flex items-center gap-2 mb-2">
               <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border ${
                 caseInfo.type === 'criminal'
@@ -1052,11 +1154,11 @@ function CaseDetailDrawer({ data, onClose }) {
               }`}>
                 {caseInfo.type}
               </span>
-              <span className="text-xs text-slate-500">
-                Judge: <strong className="text-slate-800">{caseInfo.judge_name || 'N/A'}</strong>
+              <span className="text-xs text-legal-500 dark:text-legal-400">
+                Judge: <strong className="text-legal-800 dark:text-legal-100">{caseInfo.judge_name || 'N/A'}</strong>
               </span>
             </div>
-            <p className="text-sm text-slate-700 leading-relaxed">
+            <p className="text-sm text-legal-700 dark:text-legal-200 leading-relaxed">
               {caseInfo.summary || 'No summary available.'}
             </p>
           </div>
@@ -1064,15 +1166,15 @@ function CaseDetailDrawer({ data, onClose }) {
           {/* Parties */}
           {data.parties && data.parties.length > 0 && (
             <div>
-              <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">
+              <h4 className="text-xs font-bold text-legal-500 dark:text-legal-400 uppercase tracking-wider mb-2">
                 Parties ({data.parties.length})
               </h4>
               <div className="space-y-2">
                 {data.parties.map((p, i) => (
-                  <div key={p.party_id || i} className="bg-slate-50 border border-slate-200 rounded-lg p-3 flex items-center justify-between">
+                  <div key={p.party_id || i} className="bg-legal-50 dark:bg-legal-900 border border-legal-200 dark:border-legal-700 rounded-lg p-3 flex items-center justify-between">
                     <div>
-                      <p className="font-bold text-slate-900 text-sm">{p.name}</p>
-                      <p className="text-xs text-slate-500">{p.phone || 'No phone'} • {p.email || 'No email'}</p>
+                      <p className="font-bold text-legal-900 dark:text-white text-sm">{p.name}</p>
+                      <p className="text-xs text-legal-500 dark:text-legal-400">{p.phone || 'No phone'} • {p.email || 'No email'}</p>
                     </div>
                     <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
                       p.role === 'plaintiff' ? 'bg-emerald-100 text-emerald-700'
@@ -1090,20 +1192,20 @@ function CaseDetailDrawer({ data, onClose }) {
           {/* Hearings */}
           {data.hearings && data.hearings.length > 0 && (
             <div>
-              <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">
+              <h4 className="text-xs font-bold text-legal-500 dark:text-legal-400 uppercase tracking-wider mb-2">
                 Hearing History ({data.hearings.length})
               </h4>
               <div className="space-y-2">
                 {data.hearings.map((h, i) => (
-                  <div key={h.hearing_id || i} className="bg-slate-50 border border-slate-200 rounded-lg p-3 flex items-center justify-between">
+                  <div key={h.hearing_id || i} className="bg-legal-50 dark:bg-legal-900 border border-legal-200 dark:border-legal-700 rounded-lg p-3 flex items-center justify-between">
                     <div className="flex items-center gap-2">
-                      <Calendar className="w-4 h-4 text-slate-400" />
-                      <span className="font-bold text-slate-900 text-sm">{h.date}</span>
+                      <Calendar className="w-4 h-4 text-legal-400" />
+                      <span className="font-bold text-legal-900 dark:text-white text-sm">{h.date}</span>
                     </div>
                     <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
-                      h.status === 'rescheduled' ? 'bg-amber-100 text-amber-700'
+                      h.status === 'rescheduled' ? 'bg-gold-100 text-gold-700'
                       : h.status === 'scheduled' ? 'bg-emerald-100 text-emerald-700'
-                      : 'bg-slate-100 text-slate-600'
+                      : 'bg-legal-100 text-legal-600 dark:text-legal-300'
                     }`}>
                       {h.status}
                     </span>
@@ -1116,18 +1218,18 @@ function CaseDetailDrawer({ data, onClose }) {
           {/* Documents */}
           {data.documents && data.documents.length > 0 && (
             <div>
-              <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">
+              <h4 className="text-xs font-bold text-legal-500 dark:text-legal-400 uppercase tracking-wider mb-2">
                 Documents ({data.documents.length})
               </h4>
               <div className="space-y-2">
                 {data.documents.map((d, i) => (
-                  <div key={d.doc_id || i} className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-1.5">
+                  <div key={d.doc_id || i} className="bg-legal-50 dark:bg-legal-900 border border-legal-200 dark:border-legal-700 rounded-lg p-3 space-y-1.5">
                     <div className="flex items-center justify-between">
-                      <span className="text-sm text-slate-800 font-medium">{d.doc_name}</span>
+                      <span className="text-sm text-legal-800 dark:text-legal-100 font-medium">{d.doc_name}</span>
                       <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
                         d.status === 'submitted' ? 'bg-emerald-100 text-emerald-700'
                         : d.status === 'missing' ? 'bg-red-100 text-red-700'
-                        : 'bg-amber-100 text-amber-700'
+                        : 'bg-gold-100 text-gold-700'
                       }`}>
                         {d.status}
                       </span>
@@ -1135,16 +1237,16 @@ function CaseDetailDrawer({ data, onClose }) {
 
                     {/* Physical File Paths */}
                     {d.file_path && (
-                      <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-200/60">
+                      <div className="flex flex-wrap gap-1.5 pt-1 border-t border-legal-200 dark:border-legal-700/60">
                         {d.file_path.split(',').map((fp, fIdx) => (
                           <a
                             key={fIdx}
-                            href={fp.startsWith('http') ? fp : `http://localhost:5000${fp}`}
+                            href={fp.startsWith('http') ? fp : fp.startsWith('/') ? `http://localhost:5000${fp}` : `http://localhost:5000/${fp}`}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="text-[10px] font-medium text-amber-700 bg-amber-50 border border-amber-200 hover:bg-amber-100 px-2 py-0.5 rounded flex items-center gap-1 transition"
+                            className="text-[10px] font-medium text-gold-700 bg-gold-50 border border-gold-200 hover:bg-gold-100 px-2 py-0.5 rounded flex items-center gap-1 transition"
                           >
-                            <FileText className="w-3 h-3 text-amber-600" />
+                            <FileText className="w-3 h-3 text-gold-600" />
                             {fp.split('-').slice(0, -1).join('-').split('/').pop() || 'Uploaded Document'}
                           </a>
                         ))}
@@ -1159,14 +1261,14 @@ function CaseDetailDrawer({ data, onClose }) {
           {/* Notifications */}
           {data.notifications && data.notifications.length > 0 && (
             <div>
-              <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">
+              <h4 className="text-xs font-bold text-legal-500 dark:text-legal-400 uppercase tracking-wider mb-2">
                 Notifications ({data.notifications.length})
               </h4>
               <div className="space-y-2">
                 {data.notifications.map((n, i) => (
-                  <div key={n.notif_id || i} className="bg-slate-50 border border-slate-200 rounded-lg p-3">
-                    <p className="text-sm text-slate-800">{n.message}</p>
-                    <p className="text-[10px] text-slate-400 mt-1">{n.sent_at} • {n.channel}</p>
+                  <div key={n.notif_id || i} className="bg-legal-50 dark:bg-legal-900 border border-legal-200 dark:border-legal-700 rounded-lg p-3">
+                    <p className="text-sm text-legal-800 dark:text-legal-100">{n.message}</p>
+                    <p className="text-[10px] text-legal-400 mt-1">{n.sent_at} • {n.channel}</p>
                   </div>
                 ))}
               </div>
@@ -1176,21 +1278,21 @@ function CaseDetailDrawer({ data, onClose }) {
           {/* Audit History */}
           {data.audit_logs && data.audit_logs.length > 0 && (
             <div>
-              <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2 flex items-center gap-1.5">
+              <h4 className="text-xs font-bold text-legal-500 dark:text-legal-400 uppercase tracking-wider mb-2 flex items-center gap-1.5">
                 <History className="w-4 h-4" /> Audit History ({data.audit_logs.length})
               </h4>
-              <div className="space-y-3 relative before:absolute before:inset-0 before:ml-5 before:-translate-x-px md:before:mx-auto md:before:translate-x-0 before:h-full before:w-0.5 before:bg-gradient-to-b before:from-transparent before:via-slate-200 before:to-transparent">
+              <div className="space-y-3 relative before:absolute before:inset-0 before:ml-5 before:-tranlegal-x-px md:before:mx-auto md:before:tranlegal-x-0 before:h-full before:w-0.5 before:bg-gradient-to-b before:from-transparent before:via-legal-200 before:to-transparent">
                 {data.audit_logs.map((log, i) => (
                   <div key={log.log_id || i} className="relative flex items-center justify-between md:justify-normal md:odd:flex-row-reverse group is-active">
-                    <div className="flex items-center justify-center w-10 h-10 rounded-full border-4 border-white bg-slate-100 text-slate-500 shadow shrink-0 md:order-1 md:group-odd:-translate-x-1/2 md:group-even:translate-x-1/2">
+                    <div className="flex items-center justify-center w-10 h-10 rounded-full border-4 border-white bg-legal-100 text-legal-500 dark:text-legal-400 shadow shrink-0 md:order-1 md:group-odd:-tranlegal-x-1/2 md:group-even:tranlegal-x-1/2">
                       <History className="w-4 h-4" />
                     </div>
-                    <div className="w-[calc(100%-4rem)] md:w-[calc(50%-2.5rem)] bg-slate-50 border border-slate-200 p-3 rounded-xl shadow-sm">
+                    <div className="w-[calc(100%-4rem)] md:w-[calc(50%-2.5rem)] bg-legal-50 dark:bg-legal-900 border border-legal-200 dark:border-legal-700 p-3 rounded-xl shadow-sm">
                       <div className="flex items-center justify-between space-x-2 mb-1">
-                        <div className="font-bold text-slate-900 text-xs">{log.action}</div>
-                        <time className="text-[10px] text-slate-500">{new Date(log.timestamp).toLocaleString()}</time>
+                        <div className="font-bold text-legal-900 dark:text-white text-xs">{log.action}</div>
+                        <time className="text-[10px] text-legal-500 dark:text-legal-400">{new Date(log.timestamp).toLocaleString()}</time>
                       </div>
-                      <div className="text-[10px] text-slate-600 font-mono bg-white p-2 border border-slate-100 rounded mt-1 overflow-x-auto whitespace-pre-wrap">
+                      <div className="text-[10px] text-legal-600 dark:text-legal-300 font-mono bg-white dark:bg-legal-800 p-2 border border-legal-100 rounded mt-1 overflow-x-auto whitespace-pre-wrap">
                         {log.new_state && log.new_state !== '{}' ? `New: ${log.new_state}` : 'Archived'}
                       </div>
                     </div>

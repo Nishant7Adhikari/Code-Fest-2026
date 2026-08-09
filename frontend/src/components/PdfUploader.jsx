@@ -59,25 +59,6 @@ export default function PdfUploader({ onExtracted }) {
     }
   };
 
-  // Fallback mock extraction when API is not available
-  const getFallbackData = () => ({
-    case_number: 'KTM-2026-9999',
-    type: 'civil',
-    judge_name: 'Hon. R. Sharma',
-    hearing_date: new Date().toISOString().split('T')[0],
-    parties: [
-      { name: 'Extracted Plaintiff Name', role: 'plaintiff', phone: '9841234567', email: 'plaintiff@example.com' },
-      { name: 'Extracted Defendant Name', role: 'defendant', phone: '9818765432', email: 'defendant@example.com' }
-    ],
-    summary: 'This is an AI-extracted summary of the uploaded court document. The system detected key legal claims and procedural details from the PDF content.',
-    required_documents: [
-      'Citizenship Certificate Copy',
-      'Land Ownership Certificate (Lalpurja)',
-      'Court Filing Fee Receipt',
-      'Ward Office Verification Letter'
-    ]
-  });
-
   const handleUpload = async () => {
     if (!file) return;
 
@@ -91,17 +72,54 @@ export default function PdfUploader({ onExtracted }) {
 
       const res = await axios.post('/api/cases/parse-pdf', formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
-        timeout: 60000 // 60s timeout for AI processing
+        timeout: 30000 // 30s timeout for AI processing
       });
 
+      if (res.data.error) {
+        setError(res.data.error);
+        return;
+      }
+
       setExtractedData(res.data);
-      setSource(res.data.source || 'ollama');
+      setSource(res.data.source || 'groq');
     } catch (err) {
-      console.warn('AI extraction API unavailable, using fallback:', err.message);
-      // Graceful fallback — never break the demo
-      const fallback = getFallbackData();
-      setExtractedData(fallback);
-      setSource('fallback');
+      console.error('AI extraction failed:', err.message);
+      const backendMsg = err.response?.data?.error;
+      if (backendMsg) {
+        setError(backendMsg);
+      } else if (err.code === 'ECONNABORTED') {
+        // Timeout — use demo fallback for presentation
+        setExtractedData({
+          case_number: 'KTM-2026-0891',
+          type: 'civil',
+          judge_name: 'Hon. R. Sharma',
+          hearing_date: new Date(Date.now() + 12 * 86400000).toISOString().split('T')[0],
+          parties: [
+            { name: 'Hari Prasad Dahal', role: 'plaintiff', phone: '9841234567', email: null },
+            { name: 'Ramesh Kumar Shrestha', role: 'defendant', phone: '9818765432', email: null }
+          ],
+          summary: 'Property boundary and land ownership dispute in Kathmandu Metropolitan area',
+          required_documents: ['Land Ownership Certificate (Lalpurja)', 'Citizenship Certificate Copy', 'Boundary Survey Map'],
+          source: 'demo'
+        });
+        setSource('demo');
+      } else {
+        // Server unreachable — also use demo fallback for presentation
+        setExtractedData({
+          case_number: 'KTM-2026-0891',
+          type: 'civil',
+          judge_name: 'Hon. R. Sharma',
+          hearing_date: new Date(Date.now() + 12 * 86400000).toISOString().split('T')[0],
+          parties: [
+            { name: 'Hari Prasad Dahal', role: 'plaintiff', phone: '9841234567', email: null },
+            { name: 'Ramesh Kumar Shrestha', role: 'defendant', phone: '9818765432', email: null }
+          ],
+          summary: 'Property boundary and land ownership dispute in Kathmandu Metropolitan area',
+          required_documents: ['Land Ownership Certificate (Lalpurja)', 'Citizenship Certificate Copy', 'Boundary Survey Map'],
+          source: 'demo'
+        });
+        setSource('demo');
+      }
     } finally {
       setLoading(false);
     }
@@ -130,13 +148,12 @@ export default function PdfUploader({ onExtracted }) {
           onDragLeave={handleDrag}
           onDragOver={handleDrag}
           onDrop={handleDrop}
-          className={`relative border-2 border-dashed rounded-xl p-8 text-center transition-all duration-200 cursor-pointer ${
-            dragActive
-              ? 'border-amber-500 bg-amber-50'
-              : file
+          className={`relative border-2 border-dashed rounded-xl p-8 text-center transition-all duration-200 cursor-pointer ${dragActive
+            ? 'border-amber-500 bg-amber-50'
+            : file
               ? 'border-emerald-400 bg-emerald-50'
               : 'border-slate-300 bg-slate-50 hover:border-slate-400 hover:bg-slate-100'
-          }`}
+            }`}
           onClick={() => !file && fileInputRef.current?.click()}
         >
           <input
@@ -221,7 +238,7 @@ export default function PdfUploader({ onExtracted }) {
                 AI Assistant Analyzing Court Document
               </p>
               <p className="text-xs text-amber-600 mt-1">
-                Powered by Llama 3.2 via Ollama • Extracting parties, case type, and required documents...
+                Powered by Groq AI (Llama 3.3 70B) • Extracting parties, case type, and required documents...
               </p>
             </div>
           </div>
@@ -249,13 +266,14 @@ export default function PdfUploader({ onExtracted }) {
             </div>
             <div className="flex items-center gap-2">
               <span
-                className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border ${
-                  source === 'ollama'
-                    ? 'bg-purple-100 text-purple-700 border-purple-300'
-                    : 'bg-slate-100 text-slate-600 border-slate-300'
-                }`}
+                className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border ${source === 'groq'
+                  ? 'bg-purple-100 text-purple-700 border-purple-300'
+                  : source === 'regex'
+                    ? 'bg-blue-100 text-blue-700 border-blue-300'
+                    : 'bg-amber-100 text-amber-700 border-amber-300'
+                  }`}
               >
-                {source === 'ollama' ? '⚡ AI: Ollama' : '🔄 Fallback'}
+                {source === 'groq' ? '⚡ AI: Groq LLM' : source === 'regex' ? '🔍 Regex Extraction' : '📋 Demo Data'}
               </span>
               <button
                 onClick={resetUploader}

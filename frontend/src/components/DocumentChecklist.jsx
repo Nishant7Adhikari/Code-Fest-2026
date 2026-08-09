@@ -32,10 +32,10 @@ export default function DocumentChecklist({ documents = [], caseId = null, onSta
 
   if (!documents || documents.length === 0) {
     return (
-      <div className="bg-slate-50 border border-slate-200 rounded-xl p-8 text-center">
-        <FileText className="w-12 h-12 text-slate-400 mx-auto mb-3" />
-        <h4 className="text-lg font-semibold text-slate-700">No Document Requirements Listed</h4>
-        <p className="text-sm text-slate-500 max-w-md mx-auto mt-1">
+      <div className="bg-legal-50 dark:bg-legal-900 border border-legal-200 dark:border-legal-700 rounded-xl p-8 text-center">
+        <FileText className="w-12 h-12 text-legal-400 mx-auto mb-3" />
+        <h4 className="text-lg font-semibold text-legal-700 dark:text-legal-200">No Document Requirements Listed</h4>
+        <p className="text-sm text-legal-500 dark:text-legal-400 max-w-md mx-auto mt-1">
           Court document compliance checklist will display here once registered by court registry staff.
         </p>
       </div>
@@ -45,10 +45,10 @@ export default function DocumentChecklist({ documents = [], caseId = null, onSta
   return (
     <div className="space-y-4">
       {/* Header Summary Bar */}
-      <div className="flex items-center justify-between pb-2 border-b border-slate-200">
+      <div className="flex items-center justify-between pb-2 border-b border-legal-200 dark:border-legal-700">
         <div className="flex items-center gap-2">
-          <FileText className="w-5 h-5 text-amber-600" />
-          <h3 className="text-lg font-bold text-slate-800">Document Compliance Checklist</h3>
+          <FileText className="w-5 h-5 text-gold-600" />
+          <h3 className="text-lg font-bold text-legal-800 dark:text-legal-100">Document Compliance Checklist</h3>
         </div>
 
         <div className="flex items-center gap-2 text-xs font-semibold">
@@ -91,7 +91,7 @@ export default function DocumentChecklist({ documents = [], caseId = null, onSta
                   ? 'bg-red-50/40 border-red-300 hover:border-red-400'
                   : status === 'submitted'
                   ? 'bg-emerald-50/30 border-emerald-200 hover:border-emerald-300'
-                  : 'bg-amber-50/30 border-amber-200 hover:border-amber-300'
+                  : 'bg-gold-50/30 border-gold-200 hover:border-gold-300'
               }`}
             >
               <div className="flex items-center gap-3">
@@ -101,7 +101,7 @@ export default function DocumentChecklist({ documents = [], caseId = null, onSta
                       ? 'bg-red-100 text-red-700'
                       : status === 'submitted'
                       ? 'bg-emerald-100 text-emerald-700'
-                      : 'bg-amber-100 text-amber-700'
+                      : 'bg-gold-100 text-gold-700'
                   }`}
                 >
                   {status === 'missing' ? (
@@ -114,10 +114,10 @@ export default function DocumentChecklist({ documents = [], caseId = null, onSta
                 </div>
 
                 <div>
-                  <h4 className="font-semibold text-slate-800 text-sm">
+                  <h4 className="font-semibold text-legal-800 dark:text-legal-100 text-sm">
                     {doc.doc_name}
                   </h4>
-                  <p className="text-xs text-slate-500 mt-0.5">
+                  <p className="text-xs text-legal-500 dark:text-legal-400 mt-0.5">
                     {status === 'submitted'
                       ? 'Verified on record by court registry'
                       : status === 'missing'
@@ -129,7 +129,7 @@ export default function DocumentChecklist({ documents = [], caseId = null, onSta
                       {doc.file_path.split(',').map((fp, fIdx) => (
                         <a
                           key={fIdx}
-                          href={fp.startsWith('http') ? fp : `http://localhost:5000${fp}`}
+                          href={fp.startsWith('http') ? fp : fp.startsWith('/') ? `http://localhost:5000${fp}` : `http://localhost:5000/${fp}`}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="text-[10px] font-medium text-emerald-700 bg-emerald-100/70 border border-emerald-300 hover:bg-emerald-200 px-2 py-0.5 rounded inline-flex items-center gap-1 transition"
@@ -153,7 +153,7 @@ export default function DocumentChecklist({ documents = [], caseId = null, onSta
                 )}
 
                 {status === 'required' && (
-                  <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-700 bg-amber-100 border border-amber-300 px-3 py-1.5 rounded-lg">
+                  <span className="inline-flex items-center gap-1 text-xs font-bold text-gold-700 bg-gold-100 border border-gold-300 px-3 py-1.5 rounded-lg">
                     <Clock className="w-3.5 h-3.5" />
                     Required by Court
                   </span>
@@ -172,8 +172,8 @@ export default function DocumentChecklist({ documents = [], caseId = null, onSta
                   disabled={updatingId === doc.doc_id}
                   className={`text-xs font-medium px-3 py-1.5 rounded-lg border transition flex items-center gap-1 ${
                     status === 'submitted'
-                      ? 'bg-slate-100 text-slate-700 border-slate-300 hover:bg-slate-200'
-                      : 'bg-slate-900 text-white border-slate-900 hover:bg-slate-800 shadow-sm'
+                      ? 'bg-legal-100 text-legal-700 dark:text-legal-200 border-legal-300 hover:bg-legal-200'
+                      : 'bg-legal-900 text-white border-legal-900 hover:bg-legal-800 shadow-sm'
                   }`}
                   title="Toggle status for hackathon demonstration"
                 >
